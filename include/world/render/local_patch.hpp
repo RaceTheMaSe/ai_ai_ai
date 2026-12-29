@@ -1,9 +1,9 @@
 #pragma once
 
 #include "world/core/single_bend.hpp"
+#include "world/core/units.hpp"
 #include "world/render/camera.hpp"
 #include "world/render/patch_config.hpp"
-#include "world/core/units.hpp"
 
 #include <array>
 #include <cstddef>
@@ -89,6 +89,7 @@ struct PatchMesh
     }
     return mesh;
 }
+
 // Stamps the crowned two-lane cross-section and cut/fill side slope into the patch.
 // Approximation: coarse uniform sampling along total_len for Milestone 2 patch bake.
 [[nodiscard]] inline Length sample_graded_ground_z(

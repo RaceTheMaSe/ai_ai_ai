@@ -18,6 +18,7 @@ struct BendSample
     Angle                       heading{};
     Curvature                   curvature{};
 };
+
 // Symmetric clothoid-arc-clothoid corner between start -> pi -> end.
 // Approximation: 8-point Gauss-Legendre Fresnel quadrature per clothoid leg.
 struct SingleBend
@@ -38,6 +39,7 @@ struct SingleBend
     Position<LocalTangentFrame> cs_out{};
     Position<LocalTangentFrame> ct_out{};
 };
+
 [[nodiscard]] constexpr Displacement<LocalTangentFrame> integrate_clothoid(
     Angle         hdg0,
     Curvature     k0,
@@ -66,6 +68,7 @@ struct SingleBend
     }
     return {dx, dy, 0.0 * metre};
 }
+
 [[nodiscard]] inline std::optional<SingleBend> build_single_bend(
     Position<LocalTangentFrame> start,
     Position<LocalTangentFrame> pi,
@@ -132,6 +135,7 @@ struct SingleBend
         leg1 + 2.0 * ls + lc + leg2, k_signed,
         tc_in, sc_in, cs_out, ct_out};
 }
+
 [[nodiscard]] constexpr BendSample sample_bend(
     const SingleBend& b,
     Length            arc_pos) noexcept
