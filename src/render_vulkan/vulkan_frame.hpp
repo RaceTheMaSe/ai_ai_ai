@@ -36,19 +36,72 @@ struct VulkanFramePush
 
 static_assert(sizeof(VulkanFramePush) == 96u);
 
+// [[nodiscard]] constexpr VulkanFramePush to_vulkan_push(
+//     const FrameView&   view,
+//     const LocalCamera& cam) noexcept
+// {
+//     const FrameView vk_view = to_vulkan_clip(view);
+//     return {
+//         vk_view.proj.m,
+//         vk_view.sun_dir,
+//         vk_view.direct_weight,
+//         vk_view.sky_fill,
+//         vk_view.dragging_contours,
+//         static_cast<float>(world::surface::contour_interval().numerical_value_in(metre)),
+//         static_cast<float>(cam.pos.z.numerical_value_in(metre))};
+// }
+
 [[nodiscard]] constexpr VulkanFramePush to_vulkan_push(
     const FrameView&   view,
-    const LocalCamera& cam) noexcept
-{
+    const LocalCamera& cam
+) noexcept {
     const FrameView vk_view = to_vulkan_clip(view);
+    const auto& p = vk_view.proj.m;
+
+    const double rx = cam.right.x.numerical_value_in(mpu::one);
+    const double ry = cam.right.y.numerical_value_in(mpu::one);
+    const double rz = cam.right.z.numerical_value_in(mpu::one);
+    const double ux = cam.up.x.numerical_value_in(mpu::one);
+    const double uy = cam.up.y.numerical_value_in(mpu::one);
+    const double uz = cam.up.z.numerical_value_in(mpu::one);
+    const double bx = -cam.forward.x.numerical_value_in(mpu::one);
+    const double by = -cam.forward.y.numerical_value_in(mpu::one);
+    const double bz = -cam.forward.z.numerical_value_in(mpu::one);
+
+    const double cx = cam.pos.x.numerical_value_in(metre);
+    const double cy = cam.pos.y.numerical_value_in(metre);
+    const double cz = cam.pos.z.numerical_value_in(metre);
+
+    const std::array<double, 16> v{
+        rx, ux, bx, 0.0,
+        ry, uy, by, 0.0,
+        rz, uz, bz, 0.0,
+        -(rx * cx + ry * cy + rz * cz),
+        -(ux * cx + uy * cy + uz * cz),
+        -(bx * cx + by * cy + bz * cz),
+        1.0
+    };
+
+    std::array<float, 16> vp{};
+    for (std::size_t col = 0; col < 4u; ++col) {
+        for (std::size_t row = 0; row < 4u; ++row) {
+            double sum = 0.0;
+            for (std::size_t k = 0; k < 4u; ++k) {
+                sum += static_cast<double>(p[k * 4u + row]) * v[col * 4u + k];
+            }
+            vp[col * 4u + row] = static_cast<float>(sum);
+        }
+    }
+
     return {
-        vk_view.proj.m,
+        vp,
         vk_view.sun_dir,
         vk_view.direct_weight,
         vk_view.sky_fill,
         vk_view.dragging_contours,
         static_cast<float>(world::surface::contour_interval().numerical_value_in(metre)),
-        static_cast<float>(cam.pos.z.numerical_value_in(metre))};
+        0.0f
+    };
 }
 
 inline constexpr VkFormat    depth_format      = VK_FORMAT_D32_SFLOAT;

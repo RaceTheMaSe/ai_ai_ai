@@ -50,7 +50,7 @@ if(WORLD_BUILD_VULKAN)
     endif()
     find_package(glfw3 QUIET)
     if(glfw3_FOUND)
-        add_executable(patch_viewer src/sim/viewer_main.cpp)
+        add_executable(patch_viewer src/sim/app_main.cpp)
         target_link_libraries(patch_viewer PRIVATE sim_render_vulkan glfw)
         target_compile_definitions(patch_viewer PRIVATE
             WORLD_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}/shaders"
