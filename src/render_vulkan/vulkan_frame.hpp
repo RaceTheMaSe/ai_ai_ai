@@ -248,7 +248,6 @@ void record_patch_frame(
 struct FrameSync
 {
     VkSemaphore image_available{VK_NULL_HANDLE};
-    VkSemaphore render_finished{VK_NULL_HANDLE};
     VkFence     in_flight{VK_NULL_HANDLE};
 };
 
@@ -258,12 +257,13 @@ void                    destroy_frame_sync(VkDevice device, FrameSync& out) noex
 [[nodiscard]] VkResult submit_patch_frame(
     VkQueue          queue,
     VkCommandBuffer  cmd,
-    const FrameSync& sync) noexcept;
+    const FrameSync& sync,
+    VkSemaphore      render_finished) noexcept;
 [[nodiscard]] VkResult present_patch_frame(
-    VkQueue          present_queue,
-    VkSwapchainKHR   swapchain,
-    uint32_t         image_index,
-    const FrameSync& sync) noexcept;
+    VkQueue        present_queue,
+    VkSwapchainKHR swapchain,
+    uint32_t       image_index,
+    VkSemaphore    render_finished) noexcept;
 
 struct PatchFrameTarget
 {
@@ -274,6 +274,7 @@ struct PatchFrameTarget
     VkCommandBuffer    cmd{VK_NULL_HANDLE};
     const VkImage*     swapchain_images{nullptr};
     const VkImageView* swapchain_views{nullptr};
+    const VkSemaphore* render_finished{nullptr};
     uint32_t           swapchain_count{0u};
     VkImage            depth_image{VK_NULL_HANDLE};
     VkImageView        depth_view{VK_NULL_HANDLE};
@@ -316,11 +317,12 @@ void destroy_patch_swapchain_views(
 
 struct PatchSwapchain
 {
-    VkSwapchainKHR      handle{VK_NULL_HANDLE};
-    VkFormat            color_format{VK_FORMAT_B8G8R8A8_SRGB};
-    VkExtent2D          extent{};
-    PatchSwapchainViews views{};
-    PatchDepthTarget    depth{};
+    VkSwapchainKHR           handle{VK_NULL_HANDLE};
+    VkFormat                 color_format{VK_FORMAT_B8G8R8A8_SRGB};
+    VkExtent2D               extent{};
+    PatchSwapchainViews      views{};
+    std::vector<VkSemaphore> render_finished{};
+    PatchDepthTarget         depth{};
 };
 
 [[nodiscard]] PatchSwapchain create_patch_swapchain(

@@ -598,7 +598,6 @@ FrameSync create_frame_sync(VkDevice device) noexcept
     fence.flags = VK_FENCE_CREATE_SIGNALED_BIT;
 
     if (vkCreateSemaphore(device, &sem, nullptr, &out.image_available) != VK_SUCCESS ||
-        vkCreateSemaphore(device, &sem, nullptr, &out.render_finished) != VK_SUCCESS ||
         vkCreateFence(device, &fence, nullptr, &out.in_flight) != VK_SUCCESS)
     {
         destroy_frame_sync(device, out);
@@ -613,11 +612,6 @@ void destroy_frame_sync(VkDevice device, FrameSync& out) noexcept
         vkDestroyFence(device, out.in_flight, nullptr);
         out.in_flight = VK_NULL_HANDLE;
     }
-    if (out.render_finished != VK_NULL_HANDLE)
-    {
-        vkDestroySemaphore(device, out.render_finished, nullptr);
-        out.render_finished = VK_NULL_HANDLE;
-    }
     if (out.image_available != VK_NULL_HANDLE)
     {
         vkDestroySemaphore(device, out.image_available, nullptr);
@@ -628,7 +622,8 @@ void destroy_frame_sync(VkDevice device, FrameSync& out) noexcept
 VkResult submit_patch_frame(
     VkQueue          queue,
     VkCommandBuffer  cmd,
-    const FrameSync& sync) noexcept
+    const FrameSync& sync,
+    VkSemaphore      render_finished) noexcept
 {
     VkSemaphoreSubmitInfo wait_sem{};
     wait_sem.sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
@@ -637,7 +632,7 @@ VkResult submit_patch_frame(
 
     VkSemaphoreSubmitInfo sig_sem{};
     sig_sem.sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-    sig_sem.semaphore = sync.render_finished;
+    sig_sem.semaphore = render_finished;
     sig_sem.stageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT;
 
     VkCommandBufferSubmitInfo cmd_info{};
@@ -656,15 +651,15 @@ VkResult submit_patch_frame(
 }
 
 VkResult present_patch_frame(
-    VkQueue          present_queue,
-    VkSwapchainKHR   swapchain,
-    uint32_t         image_index,
-    const FrameSync& sync) noexcept
+    VkQueue        present_queue,
+    VkSwapchainKHR swapchain,
+    uint32_t       image_index,
+    VkSemaphore    render_finished) noexcept
 {
     VkPresentInfoKHR present{};
     present.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     present.waitSemaphoreCount = 1u;
-    present.pWaitSemaphores    = &sync.render_finished;
+    present.pWaitSemaphores    = &render_finished;
     present.swapchainCount     = 1u;
     present.pSwapchains        = &swapchain;
     present.pImageIndices      = &image_index;
@@ -696,7 +691,7 @@ VkResult draw_and_present_patch(
     {
         return res;
     }
-    if (image_index >= target.swapchain_count)
+    if (image_index >= target.swapchain_count || target.render_finished == nullptr)
     {
         return VK_ERROR_UNKNOWN;
     }
@@ -730,13 +725,15 @@ VkResult draw_and_present_patch(
     {
         return res;
     }
-    res = submit_patch_frame(target.graphics_queue, target.cmd, sync);
+    const VkSemaphore render_finished = target.render_finished[image_index];
+    res                               = submit_patch_frame(
+        target.graphics_queue, target.cmd, sync, render_finished);
     if (res != VK_SUCCESS)
     {
         return res;
     }
     return present_patch_frame(
-        target.present_queue, target.swapchain, image_index, sync);
+        target.present_queue, target.swapchain, image_index, render_finished);
 }
 
 PatchCommandPool create_patch_command_pool(
@@ -890,7 +887,19 @@ PatchSwapchain create_patch_swapchain(
     out.extent       = extent;
     out.views        = create_patch_swapchain_views(device, out.handle, out.color_format);
     out.depth        = create_patch_depth_target(physical_device, device, extent);
-    if (out.views.views.empty() || out.depth.view == VK_NULL_HANDLE)
+    out.render_finished.resize(out.views.images.size(), VK_NULL_HANDLE);
+    VkSemaphoreCreateInfo sem{};
+    sem.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    bool sems_ok{!out.render_finished.empty()};
+    for (VkSemaphore& finished : out.render_finished)
+    {
+        if (vkCreateSemaphore(device, &sem, nullptr, &finished) != VK_SUCCESS)
+        {
+            sems_ok = false;
+            break;
+        }
+    }
+    if (!sems_ok || out.views.views.empty() || out.depth.view == VK_NULL_HANDLE)
     {
         destroy_patch_swapchain(device, out);
     }
@@ -901,6 +910,14 @@ void destroy_patch_swapchain(
     VkDevice        device,
     PatchSwapchain& out) noexcept
 {
+    for (VkSemaphore finished : out.render_finished)
+    {
+        if (finished != VK_NULL_HANDLE)
+        {
+            vkDestroySemaphore(device, finished, nullptr);
+        }
+    }
+    out.render_finished.clear();
     destroy_patch_depth_target(device, out.depth);
     destroy_patch_swapchain_views(device, out.views);
     if (out.handle != VK_NULL_HANDLE)
@@ -1083,9 +1100,11 @@ VkResult draw_patch_session(
         session.commands.cmd,
         session.swapchain.views.images.data(),
         session.swapchain.views.views.data(),
+        session.swapchain.render_finished.data(),
         static_cast<uint32_t>(session.swapchain.views.views.size()),
         session.swapchain.depth.image,
         session.swapchain.depth.view};
+
     PatchDrawBatch batch{};
     batch.layout        = session.pipeline.layout;
     batch.pipeline      = session.pipeline.pipeline;
