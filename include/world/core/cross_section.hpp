@@ -1,5 +1,6 @@
 #pragma once
 
+#include "world/core/hill_bead.hpp"
 #include "world/core/surface_model.hpp"
 #include "world/core/units.hpp"
 #include <cstdint>

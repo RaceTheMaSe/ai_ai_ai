@@ -6,6 +6,8 @@
 #include <array>
 #include <cassert>
 
+#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
+
 int main() {
     using namespace world::units;
     using namespace world::math;

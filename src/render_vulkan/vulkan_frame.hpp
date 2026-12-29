@@ -22,7 +22,7 @@ namespace world::render::vk
     return view;
 }
 
-// Matches GLSL FramePush layout in patch.vert / patch.frag (96 bytes total).
+// Matches GLSL FramePush layout in patch.vert / patch.frag (112 bytes total).
 struct VulkanFramePush
 {
     std::array<float, 16> proj{};
@@ -32,45 +32,34 @@ struct VulkanFramePush
     float                 dragging_contours{0.0f};
     float                 contour_step_m{0.10f};
     float                 cam_up_z_m{0.0f};
+    std::array<float, 2>  intersection_xy_m{};
+    std::array<float, 2>  vertical_xy_m{};
 };
 
-static_assert(sizeof(VulkanFramePush) == 96u);
-
-// [[nodiscard]] constexpr VulkanFramePush to_vulkan_push(
-//     const FrameView&   view,
-//     const LocalCamera& cam) noexcept
-// {
-//     const FrameView vk_view = to_vulkan_clip(view);
-//     return {
-//         vk_view.proj.m,
-//         vk_view.sun_dir,
-//         vk_view.direct_weight,
-//         vk_view.sky_fill,
-//         vk_view.dragging_contours,
-//         static_cast<float>(world::surface::contour_interval().numerical_value_in(metre)),
-//         static_cast<float>(cam.pos.z.numerical_value_in(metre))};
-// }
+static_assert(sizeof(VulkanFramePush) == 112u);
+static_assert(std::is_standard_layout_v<world::render::PatchVertex>);
+static_assert(sizeof(world::render::PatchVertex) == 32u);
 
 [[nodiscard]] constexpr VulkanFramePush to_vulkan_push(
     const FrameView&   view,
-    const LocalCamera& cam
-) noexcept {
+    const LocalCamera& cam) noexcept
+{
     const FrameView vk_view = to_vulkan_clip(view);
-    const auto& p = vk_view.proj.m;
+    const auto&     p       = vk_view.proj.m;
 
-    const double rx = cam.right.x.numerical_value_in(mpu::one);
-    const double ry = cam.right.y.numerical_value_in(mpu::one);
-    const double rz = cam.right.z.numerical_value_in(mpu::one);
-    const double ux = cam.up.x.numerical_value_in(mpu::one);
-    const double uy = cam.up.y.numerical_value_in(mpu::one);
-    const double uz = cam.up.z.numerical_value_in(mpu::one);
-    const double bx = -cam.forward.x.numerical_value_in(mpu::one);
-    const double by = -cam.forward.y.numerical_value_in(mpu::one);
-    const double bz = -cam.forward.z.numerical_value_in(mpu::one);
+    const double rx         = cam.right.x.numerical_value_in(mpu::one);
+    const double ry         = cam.right.y.numerical_value_in(mpu::one);
+    const double rz         = cam.right.z.numerical_value_in(mpu::one);
+    const double ux         = cam.up.x.numerical_value_in(mpu::one);
+    const double uy         = cam.up.y.numerical_value_in(mpu::one);
+    const double uz         = cam.up.z.numerical_value_in(mpu::one);
+    const double bx         = -cam.forward.x.numerical_value_in(mpu::one);
+    const double by         = -cam.forward.y.numerical_value_in(mpu::one);
+    const double bz         = -cam.forward.z.numerical_value_in(mpu::one);
 
-    const double cx = cam.pos.x.numerical_value_in(metre);
-    const double cy = cam.pos.y.numerical_value_in(metre);
-    const double cz = cam.pos.z.numerical_value_in(metre);
+    const double cx         = cam.pos.x.numerical_value_in(metre);
+    const double cy         = cam.pos.y.numerical_value_in(metre);
+    const double cz         = cam.pos.z.numerical_value_in(metre);
 
     const std::array<double, 16> v{
         rx, ux, bx, 0.0,
@@ -79,14 +68,16 @@ static_assert(sizeof(VulkanFramePush) == 96u);
         -(rx * cx + ry * cy + rz * cz),
         -(ux * cx + uy * cy + uz * cz),
         -(bx * cx + by * cy + bz * cz),
-        1.0
-    };
+        1.0};
 
     std::array<float, 16> vp{};
-    for (std::size_t col = 0; col < 4u; ++col) {
-        for (std::size_t row = 0; row < 4u; ++row) {
+    for (std::size_t col = 0; col < 4u; ++col)
+    {
+        for (std::size_t row = 0; row < 4u; ++row)
+        {
             double sum = 0.0;
-            for (std::size_t k = 0; k < 4u; ++k) {
+            for (std::size_t k = 0; k < 4u; ++k)
+            {
                 sum += static_cast<double>(p[k * 4u + row]) * v[col * 4u + k];
             }
             vp[col * 4u + row] = static_cast<float>(sum);
@@ -100,8 +91,7 @@ static_assert(sizeof(VulkanFramePush) == 96u);
         vk_view.sky_fill,
         vk_view.dragging_contours,
         static_cast<float>(world::surface::contour_interval().numerical_value_in(metre)),
-        0.0f
-    };
+        0.0f};
 }
 
 inline constexpr VkFormat    depth_format      = VK_FORMAT_D32_SFLOAT;
@@ -115,12 +105,22 @@ inline constexpr float       depth_clear_value = 0.0f;
     bool                  is_dragging) noexcept;
 
 static_assert(std::is_standard_layout_v<PatchVertex>);
-static_assert(sizeof(PatchVertex) == 24u);
+static_assert(sizeof(PatchVertex) == 32u);
 
 inline constexpr VkVertexInputBindingDescription patch_vertex_binding{
     0u,
     static_cast<uint32_t>(sizeof(PatchVertex)),
     VK_VERTEX_INPUT_RATE_VERTEX};
+inline constexpr std::array<VkVertexInputAttributeDescription, 4>
+    patch_vertex_attributes{{{0u, 0u, VK_FORMAT_R32G32B32_SFLOAT,
+                              static_cast<uint32_t>(offsetof(world::render::PatchVertex, view_pos_m))},
+                             {1u, 0u, VK_FORMAT_R32G32B32_SFLOAT,
+                              static_cast<uint32_t>(offsetof(world::render::PatchVertex, normal))},
+                             {2u, 0u, VK_FORMAT_R32_SFLOAT,
+                              static_cast<uint32_t>(offsetof(world::render::PatchVertex, surface_tag))},
+                             {3u, 0u, VK_FORMAT_R32_SFLOAT,
+                              static_cast<uint32_t>(offsetof(world::render::PatchVertex, signed_lat_m))}}};
+
 
 inline constexpr VkPushConstantRange frame_push_range{
     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -437,13 +437,3 @@ struct PatchSession
 void destroy_patch_session(PatchSession& out) noexcept;
 
 } // namespace world::render::vk
-
-inline constexpr std::array<VkVertexInputAttributeDescription, 2>
-    patch_vertex_attributes{{{0u,
-                              0u,
-                              VK_FORMAT_R32G32B32_SFLOAT,
-                              static_cast<uint32_t>(offsetof(world::render::PatchVertex, view_pos_m))},
-                             {1u,
-                              0u,
-                              VK_FORMAT_R32G32B32_SFLOAT,
-                              static_cast<uint32_t>(offsetof(world::render::PatchVertex, normal))}}};
