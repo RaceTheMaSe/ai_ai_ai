@@ -1,6 +1,6 @@
 #pragma once
 
-#include "world/core/bend_config.hpp"
+#include "world/core/alignment_config.hpp"
 #include "world/core/hill_bead.hpp"
 #include "world/core/registry.hpp"
 #include "world/core/surface_model.hpp"
@@ -11,7 +11,7 @@ namespace world::drive
 {
 
 using namespace world::units;
-using namespace world::bend;
+using namespace world::alignment;
 using namespace world::surface;
 using world::registry::Constant;
 using world::registry::Setting;
@@ -55,7 +55,7 @@ struct ChassisFeedback
 
 // Approximation: quasi-static 4-corner cross-section sample without suspension dynamics.
 [[nodiscard]] constexpr ChassisFeedback sample_chassis_pass(
-    const BendConfig&       bend_cfg,
+    const AlignmentConfig&       bend_cfg,
     const HillBead&         hill,
     const TestRigConfig&    rig,
     const SurfacePreset&    asphalt,

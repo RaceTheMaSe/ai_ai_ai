@@ -1,12 +1,12 @@
 #pragma once
 
-#include "world/core/bend_config.hpp"
+#include "world/core/alignment_config.hpp"
 #include "world/core/registry.hpp"
 
 #include <optional>
 #include <string_view>
 
-namespace world::bend
+namespace world::alignment
 {
 
 using world::registry::Constant;
@@ -31,7 +31,7 @@ struct GuidedBadge
 };
 
 [[nodiscard]] constexpr std::optional<GuidedBadge> check_min_radius(
-    const BendConfig& cfg) noexcept
+    const AlignmentConfig& cfg) noexcept
 {
     if (cfg.radius() < ral_min_radius_ekl3())
     {
@@ -51,7 +51,7 @@ struct GuidedBadge
 }
 
 // Non-blocking one-click fixes adjusting only the offending quantity.
-constexpr void apply_min_radius_fix(BendConfig& cfg) noexcept
+constexpr void apply_min_radius_fix(AlignmentConfig& cfg) noexcept
 {
     cfg.radius.set(ral_min_radius_ekl3());
 }
@@ -63,4 +63,4 @@ constexpr void apply_min_radius_fix(BendConfig& cfg) noexcept
     return current_edge_grade < Grade{0.0 * mpu::one} ? -min_g : min_g;
 }
 
-} // namespace world::bend
+} // namespace world::alignment

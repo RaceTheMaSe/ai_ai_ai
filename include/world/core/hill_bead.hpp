@@ -3,7 +3,7 @@
 #include "world/core/registry.hpp"
 #include "world/core/units.hpp"
 
-namespace world::bend
+namespace world::alignment
 {
 
 using namespace world::units;
@@ -53,4 +53,4 @@ struct HillBead
     return start_z + bead.entry_grade() * u + 0.5 * (dg / bead.curve_len()) * u * u;
 }
 
-} // namespace world::bend
+} // namespace world::alignment

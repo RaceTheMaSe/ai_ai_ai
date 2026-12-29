@@ -1,11 +1,14 @@
 #define GLFW_INCLUDE_VULKAN
 #include "vulkan_frame.hpp"
+#include "world/core/alignment_draft.hpp"
 #include "world/render/lighting_config.hpp"
 #include "world/render/local_patch.hpp"
+#include "world/render/pick_ray.hpp"
 
 #include <GLFW/glfw3.h>
 
 #include <filesystem>
+#include <optional>
 #include <vector>
 
 namespace
@@ -48,11 +51,34 @@ using namespace world::render;
     return cam;
 }
 
+[[nodiscard]] std::optional<Position<LocalTangentFrame>> pick_ground_point(
+    GLFWwindow*        win,
+    const LocalCamera& cam,
+    int                fb_w,
+    int                fb_h) noexcept
+{
+    double mx{0.0};
+    double my{0.0};
+    glfwGetCursorPos(win, &mx, &my);
+    int win_w{0};
+    int win_h{0};
+    glfwGetWindowSize(win, &win_w, &win_h);
+    if (win_w <= 0 || win_h <= 0 || fb_w <= 0 || fb_h <= 0)
+    {
+        return std::nullopt;
+    }
+    const Dimensionless ndc_x{((2.0 * mx / static_cast<double>(win_w)) - 1.0) * mpu::one};
+    const Dimensionless ndc_y{(1.0 - (2.0 * my / static_cast<double>(win_h))) * mpu::one};
+    return intersect_horizontal_plane(
+        ray_from_camera(cam, ndc_x, ndc_y), Length{0.0 * metre});
+}
+
 } // namespace
 
 int main()
 {
     using namespace world::units;
+    using namespace world::alignment;
     using namespace world::render;
     using namespace world::render::vk;
 
@@ -67,7 +93,6 @@ int main()
         glfwTerminate();
         return 1;
     }
-
     uint32_t                       ext_count{0u};
     const char**                   raw_exts = glfwGetRequiredInstanceExtensions(&ext_count);
     const std::vector<const char*> exts(raw_exts, raw_exts + ext_count);
@@ -103,10 +128,25 @@ int main()
         glfwTerminate();
         return 1;
     }
-    bool        overcast{false};
-    bool        contours{false};
-    const Angle step_ang{0.2 * radian};
-
+    AlignmentConfig align_cfg{};
+    align_cfg.radius.set(260.0 * metre);
+    AlignmentState init_state{
+        {-260.0 * metre, -120.0 * metre, 0.0 * metre},
+        {0.0 * metre, 140.0 * metre, 0.0 * metre},
+        {260.0 * metre, -120.0 * metre, 0.0 * metre},
+        align_cfg};
+    const auto init_plan = build_plan_view(
+        init_state.start, init_state.intersection, init_state.end, align_cfg);
+    if (!init_plan.has_value())
+    {
+        destroy_patch_session(session);
+        glfwDestroyWindow(win);
+        glfwTerminate();
+        return 1;
+    }
+    AlignmentDraftSession draft{init_state, *init_plan};
+    bool                  prev_left_down{false};
+    const Angle           step_ang{0.02 * radian};
     while (glfwWindowShouldClose(win) == GLFW_FALSE)
     {
         glfwPollEvents();
@@ -122,8 +162,8 @@ int main()
         {
             azim = azim + step_ang;
         }
-        overcast = glfwGetKey(win, GLFW_KEY_L) == GLFW_PRESS;
-        contours = glfwGetKey(win, GLFW_KEY_C) == GLFW_PRESS;
+        const bool overcast = glfwGetKey(win, GLFW_KEY_L) == GLFW_PRESS;
+        const bool contours = glfwGetKey(win, GLFW_KEY_C) == GLFW_PRESS;
 
         int w{0};
         int h{0};
@@ -140,7 +180,41 @@ int main()
         }
         const Dimensionless aspect{
             (static_cast<double>(w) / static_cast<double>(h)) * mpu::one};
-        cam = make_orbit_camera(azim, elev, orbit_r, aspect);
+        cam                   = make_orbit_camera(azim, elev, orbit_r, aspect);
+        const bool left_down  = glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+        const bool right_down = glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+        const auto cursor_pt  = pick_ground_point(win, cam, w, h);
+
+        if (left_down && !prev_left_down && cursor_pt.has_value())
+        {
+            const Length dx = cursor_pt->x - draft.valid_plan.intersection.x;
+            const Length dy = cursor_pt->y - draft.valid_plan.intersection.y;
+            if (mpu::hypot(dx, dy) <= Length{25.0 * metre})
+            {
+                draft.begin_drag();
+            }
+        }
+        else if (draft.dragging && right_down)
+        {
+            draft.cancel();
+        }
+        else if (draft.dragging && left_down && cursor_pt.has_value())
+        {
+            draft.drag_intersection(*cursor_pt);
+        }
+        else if (draft.dragging && !left_down)
+        {
+            if (draft.commit())
+            {
+                vkDeviceWaitIdle(session.dev.device);
+                destroy_patch_buffers(session.dev.device, session.buffers);
+                const PatchMesh updated = build_local_patch(patch, cam);
+                session.buffers         = upload_patch_buffers(
+                    session.dev.physical_device, session.dev.device, updated);
+            }
+        }
+        prev_left_down = left_down;
+
         const LightingConfig light =
             overcast ? make_overcast_preset() : make_raking_sun_preset();
         const VulkanFramePush push = pack_vulkan_push(cam, patch, light, contours);

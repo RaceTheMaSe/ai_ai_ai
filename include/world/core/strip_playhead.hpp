@@ -1,13 +1,13 @@
 #pragma once
 
 #include "world/core/hill_bead.hpp"
-#include "world/core/single_bend.hpp"
+#include "world/core/plan_view.hpp"
 
 namespace world::tool
 {
 
 using namespace world::units;
-using namespace world::bend;
+using namespace world::alignment;
 
 struct StripReadout
 {
@@ -28,10 +28,10 @@ struct SharedPlayhead
     }
 
     [[nodiscard]] constexpr StripReadout sample(
-        const SingleBend& bend,
+        const SingleAlignment& bend,
         const HillBead&   hill) const noexcept
     {
-        const BendSample plan = sample_bend(bend, cursor_arc);
+        const AlignmentSample plan = sample_bend(bend, cursor_arc);
         return {cursor_arc, eval_hill_z(hill, cursor_arc), plan.curvature};
     }
 };
