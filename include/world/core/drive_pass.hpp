@@ -3,7 +3,6 @@
 #include "world/core/bend_config.hpp"
 #include "world/core/hill_bead.hpp"
 #include "world/core/registry.hpp"
-#include "world/core/single_bend.hpp"
 #include "world/core/surface_model.hpp"
 #include <array>
 
