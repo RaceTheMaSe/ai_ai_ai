@@ -1,0 +1,2764 @@
+#pragma once
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <vector>
+
+#define CLOTHOID_LIB
+#if defined(CLOTHOID_LIB)
+#include "Clothoids.hh"
+#endif
+// #define EULER_LIB
+#if defined(EULER_LIB)
+#include "euler_spiral.hpp"
+#endif
+
+#include "fresnel_integral_methods.hpp"
+
+// acknowledgement: the data types and class hierarchy is derived from OCCT
+// in case of doubt, refer to this well written and documented library.
+// this here is only a small (and faulty) excerpt
+// this implemenation does not prevent from mis-use and false conversion
+// sources: OCCT, MathFS by Fréya Holmer, Euler Spiral lib by Kohai Kumazaki, 
+// Clothoid by Marco Frego and Enrico Bertolazzi
+// EsMini, Covise/Oddlot, Vires STL and GLM (matrix multiplication and
+// inverse)... and the rest of the world of course.
+
+// don't like the whole transforms ... its not clean and concise
+namespace TheCrazy {
+// #define CrazyFloat
+#ifndef CrazyFloat
+#define REAL double
+#else
+#define REAL float
+#endif
+
+#define TAU (REAL)(2 * M_PI)
+#define REAL_EPS std::numeric_limits<REAL>::epsilon()
+#define REAL_MIN std::numeric_limits<REAL>::min()
+#define REAL_MAX std::numeric_limits<REAL>::max()
+#define REAL_M8 (REAL)1e-8
+#define REAL_06 (REAL)1e6
+const REAL minLengthGeometry = (REAL)5;
+
+template <typename T = REAL> T clamp(T v, T min, T max) {
+  if (v < min) {
+    return min;
+  }
+  if (v > max) {
+    return max;
+  }
+  return v;
+}
+
+template <typename T = REAL> T saturate(T v) { return clamp<T>(v, (T)0, (T)1); }
+
+template <typename T = REAL> T linScale(T v, T min, T max) {
+  return min + (max - min) * v;
+}
+
+template <typename T = REAL> T linScaleClamped(T v, T min, T max) {
+  return clamp<T>(linScale(v, min, max), min, max);
+}
+
+template <typename T = REAL> T lerp(T min, T max, T scale) {
+  return linScale(scale, min, max);
+}
+
+template <typename T = REAL> T toScale(T v, T min, T max) {
+  return (v - min) / (max - min);
+}
+
+template <typename T = REAL> T toScaleClamped(T v, T min, T max) {
+  return clamp<T>((v - min) / (max - min), (T)0, T(1));
+}
+
+inline REAL sgn(bool sense) { return sense ? (REAL)1 : REAL(-1); }
+inline REAL sgn(REAL v) {
+  return v > (REAL)0 ? (REAL)1 : v < 0 ? REAL(-1) : (REAL)0;
+}
+
+template <typename T> const T DEG2RAD(const T v) {
+  return (T)0.01745329251994329576923690768489 * v;
+}
+template <typename T> const T RAD2DEG(const T v) {
+  return (T)57.295779513082320876798154814105 * v;
+}
+
+// [-pi..pi]
+template <typename T> T wrapAngle(T angle) {
+  while (angle > M_PI) {
+    angle -= (REAL)(2 * M_PI);
+  }
+  while (angle < -M_PI) {
+    angle += (REAL)(2 * M_PI);
+  }
+  return angle;
+}
+
+// [0..2pi]
+template <typename T> T wrapAnglePositive(T angle) {
+  while (angle >= static_cast<T>(2 * M_PI)) {
+    angle -= static_cast<T>(2 * M_PI);
+  }
+  while (angle < static_cast<T>(0)) {
+    angle += static_cast<T>(2 * M_PI);
+  }
+  return angle;
+}
+
+// prototypes
+struct XY;
+struct Point2D;
+struct Vector2D;
+struct Dir2D;
+struct Axis2D;
+struct Axis22D;
+struct Matrix2D;
+struct Transform2D;
+struct Line2D;
+struct Posture2D;
+
+// 2d cartesian coordinate
+struct XY {
+  XY(const REAL &x_, const REAL &y_) : x(x_), y(y_) {}
+  XY() : x(0), y(0) {}
+  REAL operator*(const XY &p) const { return dot(p); }
+  REAL dot(const XY &p) const { return x * p.x + y * p.y; }
+  REAL operator^(const XY &p) const { return cross(p); }
+  REAL cross(const XY &p) const { return x * p.y - y * p.x; }
+  REAL length() const { return std::sqrt(x * x + y * y); }
+
+  XY operator+(const XY &p) const { return XY(x + p.x, y + p.y); }
+  XY operator-(const XY &p) const { return XY(x - p.x, y - p.y); }
+  XY operator*(const REAL &s) const { return XY(x * s, y * s); }
+  XY operator/(const REAL &s) const { return XY(x / s, y / s); }
+  XY &operator+=(const XY &p) {
+    *this = *this + p;
+    return *this;
+  }
+  XY &operator-=(const XY &p) {
+    *this = *this - p;
+    return *this;
+  }
+  XY &operator*=(const REAL &s) {
+    *this = *this * s;
+    return *this;
+  }
+  XY &operator/=(const REAL &s) {
+    *this = *this / s;
+    return *this;
+  }
+  XY compMult(const XY &p) const { return XY(x * p.x, y * p.y); }
+  XY compDiv(const XY &p) const { return XY(x / p.x, y / p.y); }
+
+  const XY &normalize() {
+    REAL len = length();
+    if (len != 0) {
+      *this /= len;
+    }
+    return *this;
+  }
+  inline static XY normalized(const XY &xy) {
+    XY cpy(xy);
+    cpy.normalize();
+    return cpy;
+  }
+  REAL distance(const XY &rhs) const {
+    XY delta = rhs - *this;
+    return delta.length();
+  }
+  inline static REAL distance(const XY &lhs, const XY &rhs) {
+    XY delta = rhs - lhs;
+    return delta.length();
+  }
+
+  XY operator*(const Matrix2D &m) const;
+
+  REAL x;
+  REAL y;
+};
+inline XY operator+(const XY &xy) { return xy; }
+inline XY operator-(const XY &xy) { return XY(-xy.x, -xy.y); }
+
+// 2d cartesian point
+struct Point2D : public XY {
+  Point2D(const REAL x, const REAL y) : XY(x, y) {}
+  Point2D() = default;
+  explicit Point2D(const XY &xy) : XY(xy) {}
+  Point2D operator+(const Vector2D &p) const;
+  Point2D operator-(const Vector2D &p) const;
+  Vector2D operator+(const Point2D &p) const;
+  Vector2D operator-(const Point2D &p) const;
+  Vector2D operator+(const Dir2D &p) const;
+  Vector2D operator-(const Dir2D &p) const;
+  Point2D &operator+=(const Point2D &p);
+  Point2D &operator-=(const Point2D &p);
+  Point2D transformBy(const Axis2D &refFrame) const;
+  Point2D transformInv(const Axis2D &refFrame) const;
+};
+
+// 2d vector
+struct Vector2D : public XY {
+  Vector2D(const REAL &x, const REAL &y) : XY(x, y) {}
+  explicit Vector2D(const Dir2D &d);
+  Vector2D() = default;
+  explicit Vector2D(const XY &p) : XY(p) {}
+  Vector2D operator*(const REAL &s) const { return Vector2D(x * s, y * s); }
+  REAL operator*(const Vector2D &p) const { return dot(p); }
+  REAL dot(const Vector2D &p) const { return XY::dot(p); }
+  REAL operator^(const Vector2D &p) const { return cross(p); }
+  REAL cross(const Vector2D &p) const { return XY::cross(p); }
+  Vector2D transformBy(const Dir2D &d);
+  Vector2D normal() const { return Vector2D(-y, x); }
+  Vector2D operator+(const Vector2D &p) const {
+    return Vector2D(x + p.x, y + p.y);
+  }
+  Vector2D operator-(const Vector2D &p) const {
+    return Vector2D(x - p.x, y - p.y);
+  }
+};
+
+// 2d direction (unit scale)
+struct Dir2D : public XY {
+  Dir2D(const XY &v) : XY(XY::normalized(v)) {}
+  Dir2D(const REAL &x, const REAL &y) : XY(XY::normalized(XY(x, y))) {}
+  Dir2D(const Vector2D &v) : XY(XY::normalized(v)) {}
+  Dir2D(const Point2D &from, const Point2D &to)
+      : XY(XY::normalized(to - from)) {}
+  Dir2D(const REAL &angle) : XY(std::cos(angle), std::sin(angle)) {}
+  Dir2D() : XY(REAL(1), REAL(0)) {}
+  Vector2D operator*(const REAL scale) const {
+    return Vector2D(XY(*this) * scale);
+  }
+  Dir2D normal() const { return Dir2D(-y, x); }
+  void normalize() { *this = XY::normalized(*this); }
+  REAL radians() const { return std::atan2(y, x); }
+  REAL cross(const Dir2D &d) const { return XY::cross(d); }
+  Dir2D operator-() const {
+    return Dir2D(wrapAngle((REAL)((double)radians() + M_PI)));
+  }
+  Dir2D operator+(const Dir2D &d) const {
+    return Dir2D(radians() + d.radians());
+  }
+  Dir2D operator-(const Dir2D &d) const {
+    return Dir2D(radians() - d.radians());
+  }
+  Dir2D &operator+=(const Dir2D &d) {
+    *this = *this + d;
+    return *this;
+  }
+  Dir2D &operator-=(const Dir2D &d) {
+    *this = *this - d;
+    return *this;
+  }
+};
+// inline Dir2D operator-(const Dir2D& d1, const Dir2D& d2) { return
+// Dir2D(d1.radians() - d2.radians()); }
+
+// 2d right-handed axis - also used as "oriented point" / "pose2D"
+struct Axis2D {
+  Axis2D(const Point2D &p, const Dir2D &d) : pos(p), dir(d) {}
+  Axis2D() : pos(), dir() {}
+  explicit Axis2D(
+      const Axis22D &axis); // omit sense (left, right handed CRS) - bad design
+  void transform(const Transform2D &tf);
+  Axis2D transformBy(const Axis2D &refFrame) const;
+  Axis2D operator-(const Axis2D &refFrame) const; // named wrong! also above
+  Axis2D transformInv(const Transform2D &tf) const;
+  Dir2D forward() const { return dir; }
+  Dir2D normal() const { return dir.normal(); }
+
+  Point2D pos;
+  Dir2D dir;
+};
+
+// 2d axis - right-handed (direct sense) or left-handed (indirect sense)
+struct Axis22D : public Axis2D {
+  Axis22D(const Point2D &p, const Dir2D &d, const bool sense_)
+      : Axis2D(p, d), sense(sense_) {}
+  Axis22D(const Axis2D &axis, const bool &sense_)
+      : Axis2D(axis), sense(sense_) {}
+  Axis22D() : Axis2D() {}
+  void transform(const Transform2D &tf);
+  Dir2D forward() const { return dir; }
+  Dir2D normal() const { return sense ? dir.normal() : -dir.normal(); }
+  Axis2D &getAxis() { return *(Axis2D *)this; }
+
+  bool sense = true;
+};
+
+struct Matrix2D {
+  Matrix2D(const Dir2D &dir) {
+    REAL c = std::cos(dir.radians());
+    REAL s = std::sin(dir.radians());
+    m[0][0] = c;
+    m[0][1] = s;
+    m[1][0] = -s;
+    m[1][1] = c;
+  }
+  Matrix2D(const REAL &m00, const REAL &m01, const REAL &m10, const REAL &m11) {
+    m[0][0] = m00;
+    m[0][1] = m01;
+    m[1][0] = m10;
+    m[1][1] = m11;
+  }
+  Matrix2D() {
+    m[0][0] = (REAL)1;
+    m[0][1] = (REAL)0;
+    m[1][0] = (REAL)0;
+    m[1][1] = (REAL)1;
+  }
+  REAL radians() const { return std::atan2(m[0][1], m[0][0]); }
+  Matrix2D operator*(const Matrix2D &other) const {
+    Matrix2D mo;
+    for (size_t i = 0; i < 2; ++i) {
+      for (size_t j = 0; j < 2; ++j) {
+        mo.m[i][j] = m[0][j] * other.m[i][0] + m[1][j] * other.m[i][1];
+      }
+    }
+    return mo;
+  }
+  Matrix2D inverse() const {
+    const REAL det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+    const REAL invDet = static_cast<REAL>(1) / det;
+    return Matrix2D(
+        m[1][1] * invDet, -m[0][1] * invDet,
+        -m[1][0] * invDet, m[0][0] * invDet);
+  }
+
+  REAL m[2][2] = {};
+};
+
+struct Matrix3D /* most basic functions only */ {
+  Matrix3D(bool identity = false) {
+    if (identity) {
+      m[0][0] = (REAL)1;
+      m[0][1] = (REAL)0;
+      m[0][2] = (REAL)0;
+
+      m[1][0] = (REAL)0;
+      m[1][1] = (REAL)1;
+      m[1][2] = (REAL)0;
+
+      m[2][0] = (REAL)0;
+      m[2][1] = (REAL)0;
+      m[2][2] = (REAL)1;
+    }
+  }
+  Matrix3D(const Matrix2D &rotation, const XY &location, const REAL &scale) {
+    m[0][0] = rotation.m[0][0];
+    m[0][1] = rotation.m[0][1];
+    m[1][0] = rotation.m[1][0];
+    m[1][1] = rotation.m[1][1];
+    m[2][0] = location.x;
+    m[2][1] = location.y;
+    m[2][2] = scale;
+  }
+  Matrix3D(REAL m00, REAL m01, REAL m02, REAL m10, REAL m11, REAL m12, REAL m20,
+           REAL m21, REAL m22) {
+    m[0][0] = m00;
+    m[0][1] = m01;
+    m[0][2] = m02;
+    m[1][0] = m10;
+    m[1][1] = m11;
+    m[1][2] = m12;
+    m[2][0] = m20;
+    m[2][1] = m21;
+    m[2][2] = m22;
+  }
+  Point2D location() const { return Point2D(m[2][0], m[2][1]); }
+  Dir2D rotation() const { return Dir2D(radians()); }
+  REAL radians() const { return std::atan2(m[0][1], m[0][0]); }
+  Matrix2D rotationMatrix() const {
+    return Matrix2D(m[0][0], m[0][1], m[1][0], m[1][1]);
+  }
+  REAL scale() const { return m[2][2]; }
+  Axis2D asAxis() const { return Axis2D(location(), rotation()); }
+  Matrix3D operator*(const Matrix3D &other) const {
+    Matrix3D mo;
+    for (size_t i = 0; i < 3; ++i) {
+      for (size_t j = 0; j < 3; ++j) {
+        mo.m[i][j] = m[0][j] * other.m[i][0] + m[1][j] * other.m[i][1] +
+                     m[2][j] * other.m[i][2];
+      }
+    }
+    return mo;
+  }
+  Matrix3D inverse() const {
+    REAL oneOverDeterminant =
+        (REAL)1 / (m[0][0] * (m[1][1] * m[2][2] - m[2][1] * m[1][2]) -
+                   m[1][0] * (m[0][1] * m[2][2] - m[2][1] * m[0][2]) +
+                   m[2][0] * (m[0][1] * m[1][2] - m[1][1] * m[0][2]));
+    return Matrix3D(
+        (m[1][1] * m[2][2] - m[2][1] * m[1][2]) * oneOverDeterminant,
+        -(m[0][1] * m[2][2] - m[2][1] * m[0][2]) * oneOverDeterminant,
+        (m[0][1] * m[1][2] - m[1][1] * m[0][2]) * oneOverDeterminant,
+        -(m[1][0] * m[2][2] - m[2][0] * m[1][2]) * oneOverDeterminant,
+        (m[0][0] * m[2][2] - m[2][0] * m[0][2]) * oneOverDeterminant,
+        -(m[0][0] * m[1][2] - m[1][0] * m[0][2]) * oneOverDeterminant,
+        (m[1][0] * m[2][1] - m[2][0] * m[1][1]) * oneOverDeterminant,
+        -(m[0][0] * m[2][1] - m[2][0] * m[0][1]) * oneOverDeterminant,
+        (m[0][0] * m[1][1] - m[1][0] * m[0][1]) * oneOverDeterminant);
+  }
+
+  REAL m[3][3] = {};
+};
+
+struct Transform2D {
+  Transform2D(const Matrix2D &rotationMatrix) : matrix(rotationMatrix) {}
+  Transform2D(const XY &loc) : location(loc) {}
+  Transform2D(const REAL scale_) : scale(scale_) {}
+  Transform2D(const Matrix2D &rotationMatrix, const XY &loc, const REAL scale_)
+      : matrix(rotationMatrix), location(loc), scale(scale_) {}
+  Transform2D(const Axis2D &axis) : matrix(axis.dir), location(axis.pos) {}
+  Transform2D() = default;
+  explicit Transform2D(const Matrix3D &m)
+      : matrix(m.rotationMatrix()), location(m.location()), scale(m.scale()) {}
+  Transform2D &translate(const Vector2D &v) {
+    location += v;
+    return *this;
+  }
+  Axis2D asAxis() const { return Axis2D(Point2D(location), matrix.radians()); }
+  Transform2D operator*(const Transform2D &tf) const {
+    return Transform2D(asMatrix() * tf.asMatrix());
+  }
+  Transform2D &operator*=(const Transform2D &tf) {
+    *this = *this * tf;
+    return *this;
+  }
+  Matrix3D asMatrix() const { return Matrix3D(matrix, location, scale); }
+
+  Matrix2D matrix = {};
+  XY location = {};
+  REAL scale = (REAL)1;
+};
+
+// a Pose2D with curvature / pos, tangent and curvature
+struct Posture2D : public Axis2D {
+  Posture2D(const Axis2D& axis, REAL c=REAL(0)) : Axis2D(axis), curvature(c) {}
+  REAL curvature;
+};
+
+// 2d infinite line - for lines formed by two points refer to LineSegment2D
+struct Line2D : public Axis2D {
+  Line2D(const Axis2D &axis) : Axis2D(axis) {}
+  REAL cross(const Line2D &l) const { return dir.cross(l.dir); }
+};
+
+#define INDENT "  " <<
+#define SEP << " |"
+#define LB_INDENT " " <<
+#define PRINT_SEP(o, type) LB_INDENT(*(type *)&(o))
+#define PRINT_OBJ(o, type) (*(type *)&(o))
+
+inline std::ostream &operator<<(std::ostream &os, const XY &o) {
+  os << "XY_2D(" << o.x << "," << o.y << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const Point2D &o) {
+  os << "Pnt2D(" << o.x << "," << o.y << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const Vector2D &o) {
+  os << "Vec2D(" << o.x << "," << o.y << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const Dir2D &o) {
+  os << "Dir2D(" << o.x << "," << o.y << " rad: " << o.radians()
+     << " deg: " << RAD2DEG(o.radians()) << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const Axis2D &o) {
+  os << "Axi2D(" << o.pos << " | " << o.dir << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const Axis22D &o) {
+  os << "Ax22D(" << o.pos << " | " << o.dir << " " << (o.sense ? "RH" : "LH")
+     << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const Matrix2D &o) {
+  std::streamsize currPrec = os.precision();
+  os << std::setprecision(5) << std::fixed;
+  os << "Matrix2D(" << '\n'
+     << INDENT "(0,0): " << o.m[0][0] << ", (0,1): " << o.m[0][1] << '\n'
+     << INDENT "(1,0): " << o.m[1][0] << ", (1,1): " << o.m[1][1] << ")";
+  os << std::setprecision((int)currPrec);
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const Matrix3D &o) {
+  std::streamsize currPrec = os.precision();
+  os << std::setprecision(5) << std::fixed;
+  os << "Matrix3D(" << '\n'
+     << INDENT "(0,0): " << o.m[0][0] << ", (0,1): " << o.m[0][1]
+     << ", (0,2): " << o.m[0][2] << '\n'
+     << INDENT "(1,0): " << o.m[1][0] << ", (1,1): " << o.m[1][1]
+     << ", (0,2): " << o.m[1][2] << '\n'
+     << INDENT "(2,0): " << o.m[2][0] << ", (2,1): " << o.m[2][1]
+     << ", (0,2): " << o.m[2][2] << ")";
+  os << std::setprecision((int)currPrec);
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const Transform2D &o) {
+  os << "Transform2D(" << "Rot: " << o.matrix << ", Loc: " << o.location
+     << ", Scale: " << o.scale << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const Line2D &o) {
+  os << "Line2D(" << PRINT_OBJ(o, Axis2D) << ")";
+  return os;
+}
+
+template <typename T = REAL> T angleVec(const Dir2D &a, const Dir2D &b) {
+  return std::acos(clamp(a.dot(b), (T)-1, T(1)));
+}
+
+template <typename T = REAL> // different name, same meaning, 2d cross product,
+                             // wedge product, outer product, perpendicular dot
+                             // product
+T determinant(const XY &a, const XY &b) {
+  return a.cross(b);
+}
+
+template <typename T = REAL> T angleFromToCW(const XY &from, const XY &to) {
+  return determinant<T>(from, to) > 0 ? angleVec<T>(from, to)
+                                      : TAU - angleVec<T>(from, to);
+}
+
+template <typename T = REAL> T angleFromToCCW(const XY &from, const XY &to) {
+  return determinant<T>(from, to) < 0 ? angleVec<T>(from, to)
+                                      : TAU - angleVec<T>(from, to);
+}
+
+// https://stackoverflow.com/questions/1560492/how-to-tell-whether-a-point-is-to-the-right-or-left-side-of-a-line#3461533
+template <typename T> static bool isLeft(const T &a, const T &b, const T &p) {
+  return ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) > (REAL)0;
+}
+
+// also from GLM
+template <typename T, typename VT> // enable_if<is float type<T>>
+inline T orientedAngle(VT v1, VT v2) {
+  T angle = acos(clamp(v1.dot(v2), (T)-1, T(1)));
+  // T angle = angleFromDot(v1.dot(v2));
+  T partialCross /* determinante */ = v1.x * v2.y - v2.x * v1.y; // v1.cross(v2)
+  if (partialCross > (T)0) {
+    return angle;
+  } else {
+    return -angle;
+  }
+}
+
+template <typename T = REAL> // enable_if<is float type<T>>
+inline bool nearlyEqual(const XY &a, const XY &b, T eps = REAL_EPS) {
+  return std::abs(b.x - a.x) < eps && std::abs(b.y - a.y) < eps;
+}
+
+// https://math.stackexchange.com/questions/2464364/how-can-i-find-the-equation-of-a-circle-given-two-points-and-a-tangent-line-thro
+inline void circleFromTwoPointsAndTangent(const Point2D &a,
+                                          const Dir2D &tangentA,
+                                          const Point2D &b, Point2D &center,
+                                          REAL &r, REAL &arcLen, REAL &angle,
+                                          REAL &startRad) {
+  // 1. perpendicular to tangent, so build a line from a to (yet unknown) center
+  // point
+  // 2. m = mid a-b - inside the circle, its perpendicular line (|md|) and the
+  // normal (|ac|) at a intersect at the circle center
+  const bool onLeft = isLeft(a, Point2D(a + tangentA), b);
+  Vector2D ab = b - a;
+  Point2D m = a + ab * (REAL)0.5;
+  Point2D d = m + ab.normal();
+  Point2D c = a + tangentA.normal() * sgn(onLeft); // dir to center
+  Vector2D ac = c - a;
+  Vector2D md = d - m;
+  Vector2D ma = a - m;
+  REAL cc1 = ac.cross(md);
+  REAL cc2 = md.cross(ma);
+  XY c1 = XY(cc1, cc1);
+  XY c2 = XY(cc2, cc2);
+
+  Point2D ip;
+  if (nearlyEqual(c1, XY())) {
+    if (nearlyEqual(c2, XY())) {
+      ip = Point2D(INFINITY, INFINITY);
+      r = 0.0F;
+      center = Point2D(a.x, a.y);
+      return; // coincident
+    } else {
+      ip = Point2D(NAN, NAN);
+      r = INFINITY;
+      center = Point2D(INFINITY, INFINITY);
+      return; // parallel
+    }
+  } else {
+    XY calc = XY(c2.x / c1.x, c2.y / c1.y);
+    ip = Point2D(a + Vector2D(ac.x * calc.x, ac.y * calc.y));
+  }
+  r = (ip - a).length() * sgn(onLeft);
+  center = ip;
+
+  // determine what arcLen of a circle is described by this
+  Dir2D dirA = Dir2D(a - ip);
+  Dir2D dirB = Dir2D(b - ip);
+
+  angle = -orientedAngle<REAL, Dir2D>(dirA, dirB);
+  // more than half circle needs extra handling
+  if (onLeft && determinant<REAL>(dirA, dirB) < 0) {
+    angle -= TAU;
+  } else if (!onLeft && determinant<REAL>(dirA, dirB) > 0) {
+    angle += TAU;
+  }
+  arcLen = r * angle;
+  startRad = std::atan2(dirA.x, dirA.y);
+  std::cout << "---------------" << '\n';
+  std::cout << center << '\n';
+  std::cout << "R   - " << r << '\n';
+  std::cout << determinant<REAL>(dirA, dirB) << '\n';
+  // std::cout << onLeft << '\n';
+  std::cout << "Ang - " << angle << '\n';
+  // std::cout << arcLen << '\n' << '\n';
+}
+
+struct EM_MovableEndpoints {
+  virtual ~EM_MovableEndpoints() = default;
+  virtual bool moveStart(const Point2D &to) = 0;
+  virtual bool moveEnd(const Point2D &to) = 0;
+};
+
+// Geometries
+struct Geo2D /*abstract*/ {
+  virtual ~Geo2D() = default;
+  virtual void transform(const Transform2D &tf) = 0;
+  virtual void translate(const REAL &x, const REAL &y) {
+    translate(Vector2D(x, y));
+  };
+  virtual void translate(const Vector2D &vec) { transform(Transform2D(vec)); };
+  virtual void rotate(const REAL &angle) { rotate(Axis2D({}, Dir2D(angle))); }
+  virtual void rotate(const Axis2D &axis) { transform(Transform2D(axis)); }
+  virtual void scale(const Vector2D &scale) { transform(Transform2D(scale)); }
+};
+
+/* parametrized curve - not implemented: reverse, closed, periodic, continuity -
+ * examples: line (yes even lines), circle, polynomial curve */
+struct Curve2D /*abstract*/ : public Geo2D {
+  ~Curve2D() override = default;
+  virtual REAL start() const = 0;
+  virtual REAL end() const = 0;
+  virtual REAL scaleToParameterSpace(const REAL &t) const {
+    return linScale(t, start(), end());
+  }
+
+  virtual REAL
+  length() const = 0; // in parameter space - e.g. radians for a circle
+  virtual REAL lengthPath() const = 0; // e.g. circumcircle for a circle or arc
+
+  virtual Point2D position(REAL at) const = 0;
+  virtual Dir2D tangent(REAL at) const = 0;
+  virtual Dir2D normal(REAL at) const { return tangent(at).normal(); }
+  // combination of the above
+  virtual void evaluate(REAL at, Point2D &pos, Dir2D &tangent_,
+                        Dir2D &normal_) const {
+    pos = position(at);
+    tangent_ = tangent(at);
+    normal_ = normal(at);
+  };
+
+  // [0..1] range
+  virtual Point2D positionT(REAL at /*[0..1]*/) const {
+    return position(scaleToParameterSpace(at));
+  }
+  virtual Dir2D tangentT(REAL at) const {
+    return tangent(scaleToParameterSpace(at));
+  }
+  virtual Dir2D normalT(REAL at) const {
+    return normal(scaleToParameterSpace(at));
+  }
+  // overwritten in e.g. circle and arc as they have a sense
+  virtual Dir2D tangentL(REAL at) const { return tangent(at); }
+  virtual Dir2D normalL(REAL at) const { return normal(at); }
+  virtual Dir2D tangentLT(REAL at) const {
+    return tangentL(scaleToParameterSpace(at));
+  }
+  virtual Dir2D normalLT(REAL at) const {
+    return normalL(scaleToParameterSpace(at));
+  }
+  // further convenience functions
+  virtual Dir2D tangentStart() const { return tangent(start()); };
+  virtual Dir2D tangentEnd() const { return tangent(end()); };
+  virtual Dir2D normalStart() const { return normal(start()); };
+  virtual Dir2D normalEnd() const { return normal(end()); };
+
+  virtual Dir2D tangentLStart() const { return tangentL(start()); };
+  virtual Dir2D tangentLEnd() const { return tangentL(end()); };
+  virtual Dir2D normalLStart() const { return normalL(start()); };
+  virtual Dir2D normalLEnd() const { return normalL(end()); };
+
+  virtual Point2D closestPoint(const Point2D &to) const = 0;
+  virtual REAL closestPointParamSpace(const Point2D &to) const = 0;
+  virtual REAL closestPointT(const Point2D &to) const = 0;
+
+  virtual REAL parameterToT(const REAL &at) const {
+    return toScaleClamped(at, start(), end());
+  }
+  virtual REAL distance(const Point2D &to) const {
+    const Point2D cp = closestPoint(to);
+    const Vector2D dist = to - cp;
+    const REAL len = dist.length();
+    return std::isfinite(len) ? len : (REAL)0;
+  }
+
+  virtual Axis2D &getAxis() = 0;
+  virtual void moveTo(const Point2D &p) { getAxis().pos = p; }
+
+  // dont like this function - its to differentiate infinite lines from
+  // clothoids for draw
+  virtual bool sampleEndPointsOnly() const { return true; }
+};
+
+/* multiple inheritance makes virtual inheritance necessary to only instantiate
+ * one instance of Curve2D - "the diamond problem" */
+struct BoundedCurve2D /*abstract*/ : virtual public Curve2D { // bound in
+                                                              // parameter space
+  virtual Point2D startPoint() const = 0;
+  virtual Point2D endPoint() const = 0;
+};
+
+struct TrimmedCurve2D : public BoundedCurve2D {
+  TrimmedCurve2D(const REAL &uParam, const REAL &vParam)
+      : BoundedCurve2D(), u(uParam), v(vParam) {}
+  REAL start() const override { return u; }
+  REAL end() const override { return v; }
+
+  // a bit misleading that u,v first appear in this - already Curve2D is
+  // parametrized, but only this one needs them stored. other classes derived
+  // from Curve2D return fixed values
+  REAL u; // first / bounds start
+  REAL v; // last / bounds end
+};
+
+// infinite curve in 2d - e.g. line and clothoid
+struct CurveLine2D : virtual public Curve2D, public Line2D {
+  CurveLine2D(const Axis2D &axis) : Curve2D(), Line2D(axis) {}
+
+  REAL start() const override { return REAL_MIN; }
+  REAL end() const override { return REAL_MAX; }
+
+  REAL length() const override { return REAL_MAX; }
+  REAL lengthPath() const override { return REAL_MAX; }
+
+  Point2D position(REAL at) const override { return pos + dir * at; }
+  Dir2D tangent(REAL /*at*/) const override { return dir; }
+  Dir2D normal(REAL /*at*/) const override { return dir.normal(); };
+
+  Axis2D &getAxis() override { return *this; }
+
+  REAL distToOrigin(const Point2D &to) const {
+    Vector2D v = to - pos;
+    return v.dot(Vector2D(dir));
+  }
+
+  Point2D closestPoint(const Point2D &to) const override {
+    return pos + dir * distToOrigin(to);
+  }
+
+  REAL closestPointParamSpace(const Point2D & /*to*/) const override {
+    // bad interface design ... cannot be determined .. as its a straight line
+    // it may not be an issue though for other evaluations like tangent, normal
+    // std::cout << "Cannot determine param space for an infinite line" << '\n';
+    return (REAL)0;
+  }
+
+  REAL closestPointT(const Point2D & /*to*/) const override {
+    // bad interface design ... cannot be determined .. as its a straight line
+    // it may not be an issue though for other evaluations like tangent, normal
+    // std::cout << "Cannot determine t for an infinite line" << '\n';
+    return (REAL)0;
+  }
+};
+
+struct LineSegment2D : public CurveLine2D,
+                       public TrimmedCurve2D,
+                       public EM_MovableEndpoints {
+  // segment between two points
+  LineSegment2D(const Point2D &p1, const Point2D &p2)
+      : CurveLine2D(Axis2D(p1, Dir2D(p2 - p1))),
+        TrimmedCurve2D(REAL(0), XY::distance(p1, p2)) {}
+  // zero length line segment - used when starting an edit line
+  LineSegment2D(const Axis2D &axis)
+      : CurveLine2D(axis), TrimmedCurve2D(REAL(0), REAL(0)) {}
+  // Curve2D interface
+  REAL start() const override { return u; }
+  REAL end() const override { return v; }
+  REAL length() const override { return end() - start(); }
+  REAL lengthPath() const override { return length(); }
+  Point2D position(REAL at) const override {
+    return pos + dir * clamp(at, start(), end());
+  }
+
+  // BoundedCurve2D interface
+  Point2D startPoint() const override {
+    return position(start()); /* or optimized: axis.pos */
+  };
+  Point2D endPoint() const override { return position(end()); };
+
+  void transform(const Transform2D &tf) override { Axis2D::transform(tf); };
+
+  REAL distToEnd(const Point2D &to) const {
+    Vector2D v = to - endPoint();
+    return v.dot(Vector2D(dir));
+  }
+
+  bool moveStart(const Point2D &to) override {
+    Point2D pp = projectUnclamped(to);
+    REAL dist = distToEnd(pp);
+    if (dist < 0) {
+      setLength((endPoint() - pp).length());
+      pos = pp;
+      return true;
+    }
+    return false;
+  }
+
+  bool moveEnd(const Point2D &to) override {
+    Point2D pp = projectUnclamped(to);
+    if (distToOrigin(pp) > 0) {
+      setLength((pp - pos).length());
+      return true;
+    }
+    return false;
+  }
+  void setLength(const REAL &length) { v = length; }
+
+  REAL closestPointParamSpace(const Point2D &to) const override {
+    return clamp(distToOrigin(to), start(), end());
+  }
+
+  Point2D closestPoint(const Point2D &to) const override {
+    return position(closestPointParamSpace(to));
+  }
+
+  REAL closestPointT(const Point2D &to) const override {
+    return parameterToT(closestPointParamSpace(to));
+  }
+
+  bool isProjectedPointInsideSegment(const Point2D &p) const {
+    const REAL dist = distToOrigin(p);
+    return dist > start() && dist < end();
+  }
+
+  Point2D projectUnclamped(const Point2D &p) const {
+    return pos + dir * distToOrigin(p);
+  }
+
+  Point2D projectForward(const Point2D &p) const {
+    return pos + dir * std::max(start(), distToOrigin(p));
+  }
+
+  Point2D projectBackward(const Point2D &p) const {
+    return pos + dir * std::min(distToOrigin(p), end());
+  }
+};
+
+// conic == "slices" of a cone - circle, ellipse, parabola, hyperbola
+struct Conic2D : virtual public Curve2D {
+  ~Conic2D() override = default;
+  Conic2D(const Axis22D &axis_) : axis(axis_) {}
+  virtual int eccentricity()
+      const = 0; // 0 for circle, would be relevant for other types, only added
+                 // so this class needs to be derived to be instanciated
+  void transform(const Transform2D &tf) override { axis.transform(tf); }
+  Axis2D &getAxis() override { return axis.getAxis(); }
+
+  Axis22D axis;
+};
+
+// its sense is defined by sign of radius (positive left, negative right)
+// use after initialization assumes positive radius
+struct Circle2D : public Conic2D {
+  Circle2D(const Axis2D &axis, const REAL &radius_, bool centerToArc_ = false)
+      : Conic2D(Axis22D(axis, radius_ > 0)), radius(std::abs(radius_)),
+        centerToArc(centerToArc_) {}
+  ~Circle2D() override = default;
+  int eccentricity() const override { return 0; }
+
+  REAL start() const override { return REAL(0); }
+  REAL end() const override { return REAL(2 * M_PI); }
+
+  REAL length() const override { return REAL(2 * M_PI); } // arcLen in radians
+  REAL lengthPath() const override { return radius * length(); } // circumcircle
+  REAL circumCircle() const { return lengthPath(); }             // alias
+
+  Point2D closestPoint(const Point2D &to) const override {
+    return position(closestPointParamSpace(to));
+  }
+
+  REAL closestPointParamSpace(const Point2D &to) const override {
+    const Dir2D fromCenter = centerToArc
+                                 ? Dir2D(axis.pos + axis.normal() * radius, to)
+                                 : Dir2D(axis.pos, to);
+    const Dir2D fromStart = -normalLStart();
+    REAL angle = isCCW() ? angleFromToCCW(fromCenter, fromStart)
+                         : angleFromToCW(fromCenter, fromStart);
+    return clamp(angle, start(), end());
+  }
+
+  REAL closestPointT(const Point2D &to) const override {
+    return parameterToT(closestPointParamSpace(to));
+  }
+
+  bool isCCW() const { return axis.sense; }
+
+  Point2D position(REAL at) const override {
+    const Dir2D fwrd = axis.forward();
+    const Dir2D side = axis.normal();
+    const REAL c = std::cos(at) * radius;
+    const REAL s = std::sin(at) * radius;
+    if (!centerToArc) {
+      return axis.pos + fwrd * c + side * s;
+    } else {
+      return axis.pos + fwrd * s + side * -c + side * radius;
+    }
+  }
+
+  // always right-handed coordinate system
+  Dir2D tangent(REAL at) const override {
+    if (!centerToArc) {
+      return Dir2D(axis.forward().radians() + at * sgn(axis.sense) +
+                   (REAL)M_PI_2);
+    } else {
+      return Dir2D(axis.forward().radians() + at * sgn(axis.sense));
+    }
+  };
+
+  // in circle direction (left- or right handed CRS)
+  Dir2D tangentL(REAL at) const override {
+    if (!centerToArc) {
+      return Dir2D(axis.forward().radians() + at * sgn(axis.sense) +
+                   sgn(axis.sense) * (REAL)M_PI_2);
+    } else {
+      return Dir2D(axis.forward().radians() + at * sgn(axis.sense));
+    }
+  };
+
+  // in circle direction (left- or right handed CRS)
+  Dir2D normalL(REAL at) const override {
+    return tangentL(at).normal() * sgn(axis.sense);
+  };
+
+  // data
+  REAL radius;
+  bool centerToArc = false;
+};
+
+// segment of a circle with a start and end value
+struct Arc2D : public Circle2D,
+               public TrimmedCurve2D,
+               public EM_MovableEndpoints {
+  Arc2D(const Axis2D &axis, const REAL &radiusIn, const REAL &startRad,
+        const REAL &endRad, bool centerToArc_ = false)
+      : Circle2D(axis, radiusIn, centerToArc_),
+        TrimmedCurve2D(startRad, endRad) {}
+
+  // Curve2D interface
+  REAL length() const override { return end() - start(); } // arcLen in radians
+  Point2D position(REAL at) const override {
+    REAL param = clamp(at, start(), end());
+    return Circle2D::position(param);
+  }
+  Point2D positionT(REAL at /*[0..1]*/) const override {
+    REAL param = scaleToParameterSpace(at);
+    return position(param);
+  }
+  // BoundedCurve2D interface
+  Point2D startPoint() const override { return position(start()); }
+  Point2D endPoint() const override { return position(end()); }
+  // TrimmedCurve2D interface - override fixed values from circle
+  REAL start() const override { return u; }
+  REAL end() const override { return v; }
+
+  REAL closestPointParamSpace(const Point2D &to) const override {
+    // differntiate CW, CCW and limit between start and end
+    const Dir2D fromCenter = centerToArc
+                                 ? Dir2D(axis.pos + axis.normal() * radius, to)
+                                 : Dir2D(axis.pos, to);
+    const Dir2D &fromStart = -normalLStart();
+    const Dir2D &fromEnd = -normalLEnd();
+
+    REAL angle = isCCW() ? angleFromToCCW(fromCenter, fromStart)
+                         : angleFromToCW(fromCenter, fromStart);
+    angle += start();
+    const REAL ats = angleVec(fromStart, fromCenter);
+    const REAL ate = angleVec(fromEnd, fromCenter);
+    const bool closerToStart = ats < ate;
+    const bool outsideRange = angle < start() || angle > end();
+    if (outsideRange) {
+      if (closerToStart) {
+        angle = start();
+      } else {
+        angle = end();
+      }
+    }
+
+    // was necessary to come up with the different cases above
+    // std::cout << "S:  " << start() << " End: " << end() << " Arc: " <<
+    // length()  << '\n'; std::cout << "CCW " << isCCW() << '\n'; std::cout <<
+    // "CTS " << closerToStart << '\n'; std::cout << "OOR " << outsideRange <<
+    // '\n'; std::cout << "Ang " << angle << '\n'; std::cout << "ATS " << ats <<
+    // '\n'; std::cout << "ATE " << ate << '\n'; std::cout << '\n';
+
+    return angle;
+  }
+
+  bool moveStart(const Point2D &to) override {
+    if (centerToArc) {
+      Point2D center;
+      REAL newRadius = NAN;
+      REAL arcLen = NAN;
+      REAL rad = NAN;
+      REAL startRad = NAN;
+      std::cout << axis << '\n';
+      circleFromTwoPointsAndTangent(endPoint(), tangentEnd(), to, center,
+                                    newRadius, arcLen, rad, startRad);
+      std::cout << startRad << '\n';
+      if (std::abs(newRadius) < REAL_06 && std::isfinite(newRadius)) {
+        axis.sense = newRadius >= (REAL)0;
+        radius = std::abs(newRadius);
+        v = 0;
+        u = -(TAU - std::abs(rad));
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool moveEnd(const Point2D &to) override {
+    if (centerToArc) {
+      Point2D center;
+      REAL newRadius = NAN;
+      REAL arcLen = NAN;
+      REAL rad = NAN;
+      REAL startRad = NAN;
+      circleFromTwoPointsAndTangent(startPoint(), tangentStart(), to, center,
+                                    newRadius, arcLen, rad, startRad);
+      if (std::abs(newRadius) < REAL_06 && std::isfinite(newRadius)) {
+        axis.sense = newRadius >= (REAL)0;
+        radius = std::abs(newRadius);
+        v = u + std::abs(rad); // tested with u=0 only
+        return true;
+      }
+    }
+    return false;
+  }
+};
+
+// Clothoid / Euler spiral / Cornu spiral
+/*
+    // clothoid parameter is named A
+    // "normalized" / "standard" spiral has A=1
+    // A=sqrt(M_PI) is called natural parametrization
+    // parameter space variable is named l
+    // Radius R (reciprocal of curvature C)
+    // Length L (or named s - attention to not intermix with parameter l)
+    // formulas:
+    // R = (A*A)/L; // L > 0
+    // R*L = A*A
+    // L = A*l*sqrt(M_PI);
+    // C = l*sqrt(M_PI) / A
+    // A*A = L / C = R*L - proportionality factor
+    // A = sqrt((l_end-l_start)/abs(C_end-C_start))) - practical application
+    // point_xy = A*sqrt(M_PI)*fresnel_sin_cos_integral(l)
+    // Tangent T - also refers to Theta
+    // T = (L*L)/(2*A*A) = L/(2*R)
+    // for practical applications it may be sufficient to limit
+    // A to: R/3 <= A <= R thus T is max 0.5.
+    // program should allow T values up to 2*M_PI
+    // Normalization:
+    // L' is normalized / scaled L
+    // a=1/(sqrt(2*R*L))
+    // 2*R*L = 1 / (a*a) ... or ... C= 1/R = 2*a*a*L
+    // x = 1/a * fresnel_integral_cos_0_to_L'(l*l);
+    // y = 1/a * fresnel_integral_sin_0_to_L'(l*l);
+    // L' = a*L
+    // wiki: "generally the normalization reduces L' to a small value (less than
+   1) results in good converging characteristics of the Fresnel integral
+   manageable with only a few terms (at a price of increased numeric instability
+   of the calculation, especially for bigger theta values)"
+*/
+// this implementation still contains errors! be cautious! div-by-zero, infinite
+// checks not robust
+struct ClothoidCurve2D : public CurveLine2D, public BoundedCurve2D {
+  ClothoidCurve2D(const Axis2D &pos /*, const REAL a = (REAL)1*/)
+      : CurveLine2D(pos), BoundedCurve2D() /*, A(a)*/ {}
+  // CurveLine2D provides these with same values:
+  // REAL start() const override { return REAL_MIN; }
+  // REAL end() const override { return REAL_MAX; }
+  // REAL length() const override {  return REAL_MAX; }
+  // REAL lengthPath() const override {  return REAL_MAX; }
+
+  // convergenes to two asymptotic points
+  // not sure if this makes this worthy of defining it as BoundedCurve2D
+  Point2D startPoint() const override {
+    return Point2D(A * std::sqrt((REAL)M_PI) * (REAL)0.5,
+                   A * std::sqrt((REAL)M_PI) * (REAL)0.5);
+  }
+
+  Point2D endPoint() const override {
+    return Point2D(-A * std::sqrt((REAL)M_PI) * (REAL)0.5,
+                   -A * std::sqrt((REAL)M_PI) * (REAL)0.5);
+  }
+
+  bool sampleEndPointsOnly() const override { return false; }
+
+  Point2D position(REAL at) const override {
+    Point2D p = evalClothoidPos(at);
+    return p.transformBy(*this);
+  }
+
+  Dir2D tangent(REAL at) const override { return tangentClothoid(at) + dir; }
+
+  Dir2D normal(REAL at) const override { return tangent(at).normal(); }
+
+  void transform(const Transform2D &tf) override { Axis2D::transform(tf); }
+
+  // wrong! but limit parameter space to something - otherwise evaluation
+  // methods dont work at all
+  static constexpr REAL range = (REAL)4 * (REAL)M_PI;
+  // const REAL halfRange = (REAL)2; //*(REAL)M_PI;
+  static constexpr REAL halfRange = (REAL)1;
+  REAL scaleToParameterSpace(const REAL &t) const override {
+    // return linScaleClamped(t,-halfRange,halfRange);
+    // return linScaleClamped(t,(REAL)0,halfRange);
+    return t;
+  }
+
+  REAL closestPointT(const Point2D &p) const override {
+    // as its an infinite curve make up a definition: [-2pi..2pi] -> [0..1]
+    // naive approach: just search first spiral "circles"
+    // performance is bad!!!
+    REAL bestDist = REAL_MAX;
+    REAL bestT = (REAL)1;
+    int nIter = 300;
+    const REAL stepSize = (REAL)2 / (REAL)nIter;
+    REAL smpPos = 0;
+    while (nIter >= 0) {
+      REAL dist = (position(smpPos) - p).length();
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestT = smpPos;
+      }
+      smpPos += stepSize;
+      --nIter;
+    }
+    return bestT / (REAL)2;
+
+    // half range back and forth
+    // REAL bestDist = REAL_MAX;
+    // REAL bestT    = (REAL)1;
+    // int nIter      = 200;
+    // const REAL stepSize = range / nIter;
+    // REAL smpPos   = -halfRange;
+    // while(nIter >= 0) {
+    //     REAL dist = (position(smpPos) - p).length();
+    //     if(dist < bestDist)
+    //     {
+    //         bestDist = dist;
+    //         bestT = smpPos;
+    //     }
+    //     smpPos += stepSize;
+    //     --nIter;
+    // }
+    // return (bestT+halfRange) / range;
+  }
+
+  Point2D closestPoint(const Point2D &p) const override {
+    const REAL t = closestPointT(p);
+    return positionT(t);
+  }
+
+  REAL closestPointParamSpace(const Point2D &p) const override {
+    return scaleToParameterSpace(closestPointT(p));
+  }
+
+  // clang-format off
+  // engineering lingo:
+  enum class CharacteristicPoint : uint8_t { R05, R071, R1, R1_5, R2, R3, R4, R5, R6, R8, R10 };
+  static std::string cpStr(CharacteristicPoint r) {
+      switch(r) {
+      case CharacteristicPoint::R05:  return "0.5";
+      case CharacteristicPoint::R071: return "0.71";
+      case CharacteristicPoint::R1:   return "1";
+      case CharacteristicPoint::R1_5: return "1.5";
+      case CharacteristicPoint::R2:   return "2";
+      case CharacteristicPoint::R3:   return "3";
+      case CharacteristicPoint::R4:   return "4";
+      case CharacteristicPoint::R5:   return "5";
+      case CharacteristicPoint::R6:   return "6";
+      case CharacteristicPoint::R8:   return "8";
+      case CharacteristicPoint::R10:   return "10";
+      default: return "";
+      }
+  }
+
+  static REAL cp(CharacteristicPoint r) {
+      switch(r) {
+      case CharacteristicPoint::R05:  return (REAL)0.5;
+      case CharacteristicPoint::R071: return (REAL)0.71;
+      case CharacteristicPoint::R1:   return (REAL)1;
+      case CharacteristicPoint::R1_5: return (REAL)1.5;
+      case CharacteristicPoint::R2:   return (REAL)2;
+      case CharacteristicPoint::R3:   return (REAL)3;
+      case CharacteristicPoint::R4:   return (REAL)4;
+      case CharacteristicPoint::R5:   return (REAL)5;
+      case CharacteristicPoint::R6:   return (REAL)6;
+      case CharacteristicPoint::R8:   return (REAL)8;
+      case CharacteristicPoint::R10:   return (REAL)10;
+      default: return (REAL)0;
+      }
+  }
+
+  REAL length_cp(CharacteristicPoint p) const { return A/cp(p); }
+  REAL length_cp(CharacteristicPoint p, REAL R) const { return R/(cp(p)*cp(p)); }
+  REAL radius_cp(CharacteristicPoint p) const { return A*cp(p); }
+  REAL radius_cp(CharacteristicPoint p, REAL L) const { return L*cp(p)*cp(p); }
+  REAL AfromL_cp(CharacteristicPoint p, REAL L) const { return L*cp(p); }
+  REAL AfromR_cp(CharacteristicPoint p, REAL r) const { return r/cp(p); }
+  REAL tanRad_cp(CharacteristicPoint p) const { return (REAL)1/((REAL)2*cp(p)*cp(p)); }
+  REAL tanGon_cp(CharacteristicPoint p) const { return /*(REAL)100/(r*r);*/ tanRad_cp(p) / (REAL)(M_PI / 200.0); }
+  // clang-format on
+
+  REAL AFromRL(REAL R, REAL L) const { return sqrt(R * L); }
+  REAL tangentFromRL(REAL L, REAL R) const { return L / ((REAL)2 * R); }
+  REAL tangentFromR(REAL R) const { return (A * A) / ((REAL)2 * R * R); }
+  REAL tangentFromL(REAL L) const { return (L * L) / ((REAL)2 * A * A); }
+  REAL tangentFromC(REAL C) const {
+    return (A * A) / ((REAL)2 * ((REAL)1 / C) * ((REAL)1 / C));
+  }
+  REAL curvatureFromL(REAL L) const { return L / (A * A); }
+
+  REAL L_where_curvature_is(REAL c) const { return lengthFromCurvature(c); }
+  REAL lengthFromCurvature(REAL c) const {
+    return A * A * c;
+    // A² = L*R = L/C <=> L = A²*C
+  }
+
+  REAL L_of_l(REAL l) const { return lengthAlongPath(l); }
+  REAL lengthAlongPath(REAL l) const {
+    return A * l;
+    // L = A*l*sqrt(pi)
+    // return A*l*sqrt(M_PI);
+  }
+
+  REAL L_where_tangent_is(REAL angle) const {
+    return A * sqrt((REAL)2 * (angle /*- (REAL)0*/));
+    // L=A * sqrt(2*(angle-angle_at_0))
+  }
+
+  Dir2D tangentClothoid(REAL at) const {
+    const REAL l = at / A;
+    const REAL angle = l / (2 * radius(l));
+    // const REAL angle =  (REAL)(M_PI * l * l * 0.5);
+    // tangent: t²
+    // const REAL L = l;
+    // const REAL angle = std::tan(L*L / ((REAL)2*A*A) /*+angle_0*/);
+    return Dir2D(negativeCurvature ? -angle : angle);
+  }
+
+  REAL radius(REAL l) const {
+    // equivalent: R(l)=A²/L with L>0
+    // return (A*A)/l;
+    const REAL c = curvatureAt(l);
+    if (std::abs(c) > REAL_EPS) {
+      return (REAL)1 / c;
+    } else {
+      return c > (REAL)0 ? REAL_MAX : REAL_MIN;
+    }
+  }
+
+  virtual REAL curvatureAt(REAL l) const {
+    // C(l)=1/A² * l
+    if (std::abs(A) > REAL_EPS) {
+      return curvatureFromL(l);
+    } else {
+      return (REAL)0;
+    }
+  }
+
+  void evaluate(REAL at, Point2D &pos_, Dir2D &tangent_,
+                Dir2D &normal_) const override {
+    Axis2D clothoid = evalPosAndTangent(at);
+    pos_ = Point2D(pos + clothoid.pos);
+    tangent_ = dir + clothoid.dir;
+    normal_ = tangent_.normal();
+  };
+
+  Point2D evalClothoidPos(REAL at) const { // raw clothoid evaluation without
+                                           // local coordinate frame considered
+    // insufficient precision of approximation after ~90 degree
+    // if(method == FresnelIntegralSolver::PowerSeries && std::abs(at) > M_PI_4)
+    //     return evalClothoidPos(sgn(at) * (REAL)M_PI_4);
+    const REAL l = at / A;
+    double x = 0, y = 0;
+    fresnel_approximation((double)l, y, x, method);
+    if (negativeCurvature) {
+      y = -y;
+    }
+    return Point2D((REAL)x * A, (REAL)y * A);
+  }
+
+  Axis2D
+  evalPosAndTangent(REAL at /*l,s or whatever the parameter is named */) const {
+    const REAL l = at / A;
+    double x = 0, y = 0;
+    fresnel_approximation(l, y, x, method);
+    Axis2D a(Point2D((REAL)x * A, (REAL)y * A), ClothoidCurve2D::tangent(at));
+    if (negativeCurvature) {
+      a.pos.y = -a.pos.y;
+    }
+    return a;
+  }
+
+  FresnelIntegralSolver method = FresnelIntegralSolver::Vires_OpenDrive;
+  // clothoid parameter:
+  // A = 1 is the standard spiral
+  // A = 1 / sqrt(M_PI) --> L = l - is called "natural parametrization"
+  REAL A = (REAL)1;
+  bool negativeCurvature = false;
+};
+
+// Clothoid with optionally non-zero start curvature
+// - parameter space is length (not curvature)
+// - if curvatureStart == curvatureEnd == 0, evaluate as a line
+// - if curvatureStart == curvatureEnd, evaluate as an arc
+struct ClothoidCurveSegment2D : public ClothoidCurve2D,
+                                public TrimmedCurve2D,
+                                public EM_MovableEndpoints {
+  ClothoidCurveSegment2D(const Axis2D &pos, REAL curvStart, REAL curvEnd,
+                         REAL length)
+      : ClothoidCurve2D(pos
+                        // length > REAL_EPS ? (curvEnd-curvStart)/length :
+                        // (REAL)0 // cDot(), but vars not initialized yet
+                        ),
+        TrimmedCurve2D(0, // updateParameters() does this also, skip:
+                          // std::abs(curvEnd-curvStart) > REAL_EPS ?
+                          // length*curvStart/(curvEnd-curvStart) : (REAL)0,
+                       length),
+        arc(Axis2D(pos),
+            std::abs(curvStart) > REAL_EPS ? (REAL)1 / curvStart
+                                           : REAL_MAX, // radius = 1 / curvature
+            (REAL)0,
+            std::abs(curvStart) > REAL_EPS
+                ? (REAL)(2 * M_PI) * ((REAL)1 / curvStart) * length
+                : REAL_MAX), // 2*pi*r*length
+        curvatureStart(curvStart), curvatureEnd(curvEnd), lengthSegment(length)
+#if defined(CLOTHOID_LIB)
+        ,
+        clothoid("")
+#endif
+  {
+    updateParameters();
+  }
+
+  REAL start() const override { return (REAL)0; }
+  REAL end() const override { return lengthSegment; }
+
+  Point2D startPoint() const override { return position(start()); };
+  Point2D endPoint() const override { return position(end()); };
+
+  // length in parameter space == along curve == "s"
+  REAL length() const override { return end() - start(); }
+  REAL lengthPath() const override { return length(); }
+
+  REAL closestPointT(const Point2D &p) const override {
+  #if defined(CLOTHOID_LIB)
+    const Point2D pLocal = p.transformInv(*this);
+    REAL x = NAN;
+    REAL y = NAN;
+    REAL s = NAN;
+    clothoid.closest_point_by_sample(REAL(0.1), pLocal.x, pLocal.y, x, y, s);
+    return s / lengthSegment;
+  #else
+    return getLookupTableEntryT(p);
+  #endif
+  }
+
+  REAL closestPointParamSpace(const Point2D &to) const override {
+    const REAL t = closestPointT(to);
+    return scaleToParameterSpace(t);
+  }
+
+  REAL scaleToParameterSpace(const REAL &t) const override {
+    return linScale(t, start(), end());
+  }
+
+  void updateArc() {
+    arc = Arc2D(*this,
+                std::abs(curvatureStart) > REAL_EPS ? (REAL)1 / curvatureStart
+                                                    : REAL_MAX,
+                0, length() / arc.radius, true);
+  }
+
+  void updateParameters() {
+    updateClothoidParameter();
+    updateStartParameter();
+    if (isArc()) {
+      updateArc();
+    }
+    updateLookupTable();
+  }
+
+  void updateClothoidParameter() {
+    // ClothoidCurve2D::A = std::sqrt(length()*radius()); // natural
+    // parametrization
+    ClothoidCurve2D::A =
+        std::abs(cDot()) > REAL_EPS
+            ? (REAL)std::sqrt(M_PI) / std::sqrt(std::abs(cDot()))
+            : REAL_06;
+    ClothoidCurve2D::negativeCurvature = dCurv() < (REAL)0;
+  }
+
+  void updateStartParameter() {
+    // where to start evaluating spiral with curvatureStart != 0
+    // TrimmedCurve2D::u = std::abs(dCurv()) > REAL_EPS ? curvatureStart * A /
+    // std::sqrt(M_PI) : (REAL)0; // s0 with natural parametrization
+    // TrimmedCurve2D::u = std::abs(dCurv()) > REAL_EPS ? curvatureStart * A :
+    // (REAL)0; // s0
+    TrimmedCurve2D::u =
+        std::abs(cDot()) > REAL_EPS ? curvatureStart / cDot() : (REAL)0;
+    localAxis = ClothoidCurve2D::evalPosAndTangent(clothoidEvalPos(start()));
+  }
+
+  REAL dCurv() const { return curvatureEnd - curvatureStart; }
+  REAL cDot() const {
+    return std::abs(length()) > REAL_EPS ? dCurv() / length() : (REAL)0;
+  }
+  REAL radius() const {
+    return std::abs(dCurv()) > REAL_EPS ? (REAL)1 / std::abs(dCurv())
+                                        : REAL_MAX;
+  }
+
+  bool hasStartCurvature() const { return std::abs(curvatureStart) > REAL_EPS; }
+  bool isStraight() const { return !isSpiral() && !hasStartCurvature(); }
+  bool isArc() const { return !isSpiral() && hasStartCurvature(); }
+  bool isSpiral() const { return std::abs(cDot()) > REAL_EPS; }
+
+  Point2D position(REAL at) const override {
+    if (isStraight()) {
+      return pos + dir * at;
+    } else if (isArc()) {
+      return arc.positionT(at / length());
+    } else {
+#if defined(EULER_LIB)
+      es::SpiralPoint pnt =
+          es::getEndPoint(clothoidEvalPos(at), esParam.dCurv, esParam.initCurv);
+      Axis2D p;
+      p.pos.x = pnt.x;
+      p.pos.y = pnt.y;
+      p.dir = Dir2D(pnt.t);
+#elif defined(CLOTHOID_LIB)
+      Axis2D p;
+      auto x = (G2lib::real_type)p.pos.x;
+      auto y = (G2lib::real_type)p.pos.y;
+      clothoid.eval(at, x, y);
+      p.pos.x = x;
+      p.pos.y = y;
+#else
+      const Axis2D p = ClothoidCurve2D::evalPosAndTangent(clothoidEvalPos(at));
+#endif
+      return (p - localAxis).transformBy(*this).pos;
+    }
+  }
+
+  Dir2D tangent(REAL at) const override {
+  #if defined(CLOTHOID_LIB)
+    return Dir2D(clothoid.theta(at))+dir;
+  #else
+    if (isStraight()) {
+      return dir;
+    } else if (isArc()) {
+      return arc.tangentLT(at / length());
+    } else {
+      return ClothoidCurve2D::tangent(clothoidEvalPos(at));
+    }
+  #endif
+  }
+
+  Dir2D normal(REAL at) const override { return tangent(at).normal(); }
+
+  void evaluate(REAL at, Point2D &pos_, Dir2D &tangent_,
+                Dir2D &normal_) const override {
+    if (isStraight()) {
+      pos_ = pos + dir * at;
+      tangent_ = dir;
+      normal_ = dir.normal();
+    } else if (isArc()) {
+      arc.evaluate(scaleToParameterSpace(at / length()), pos_, tangent_,
+                   normal_);
+    } else {
+      ClothoidCurve2D::evaluate(clothoidEvalPos(at), pos_, tangent_, normal_);
+      pos_ -= localAxis.pos;
+      tangent_ -= localAxis.dir;
+      normal_ -= localAxis.dir.normal();
+    }
+  };
+
+  REAL curvatureAt(REAL at) const override {
+    return cDot() * at + curvatureStart;
+  }
+
+  REAL tangentG1(REAL l /*s*/) const {
+    return (REAL)0.5 * cDot() * l * l + curvatureStart * l;
+  }
+  REAL curvatureG1(REAL l) const { return cDot() * l + curvatureStart; }
+
+  void transform(const Transform2D &tf) override {
+    Axis2D::transform(tf);
+    updateParameters(); // or just updateLookupTable()
+  }
+
+  // queries the clothoid from the point of start curvature
+  REAL clothoidEvalPos(const REAL &at) const {
+    const REAL l = clamp(at, start(), end());
+    return TrimmedCurve2D::start() + l;
+  }
+
+  void updateLookupTable() {
+    const REAL len = length();
+    const REAL sampleDist = (REAL)0.05;
+    const size_t steps =
+        clamp((size_t)(len / sampleDist), size_t(0), size_t(100));
+    const REAL sampleStep = len / (REAL)steps;
+    map.clear();
+    map.reserve(steps + 1);
+    for (size_t i = 0; i < steps; ++i) {
+      map.emplace_back(position((REAL)i * sampleStep), (REAL)i * sampleStep);
+    }
+    map.emplace_back(position(len), len);
+  }
+
+  REAL getLookupTableEntryT(const Point2D &p) const {
+    if (map.size()) {
+      REAL bestDist = REAL_MAX;
+      REAL bestT = REAL_MAX;
+      for (const auto &e : map) {
+        const REAL &dist = XY::distance(e.first, p);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestT = e.second;
+        }
+      }
+      return bestT / length();
+    }
+    return (REAL)0;
+  }
+
+  Point2D getLookupTableEntryP(const Point2D &p) const {
+    REAL bestDist = REAL_MAX;
+    Point2D bestP = {};
+    for (const auto &e : map) {
+      const REAL &dist = XY::distance(e.first, p);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestP = e.first;
+      }
+    }
+    return bestP;
+  }
+
+  bool moveStart(const Point2D &to) override {
+    Point2D end = endPoint();
+    pos = to;
+    return moveEnd(end);
+  }
+  bool moveEnd(const Point2D &to) override {
+    /* could be named update method as its called when either start or end settings change */
+    const Point2D pLocal = to.transformInv(*this);
+    const REAL dx = pLocal.x;
+    const REAL dy = pLocal.y;
+
+#if defined(EULER_LIB) && !defined(CLOTHOID_LIB)
+    es::SpiralPoint start(0, 0, curvatureStart);
+    es::SpiralPoint end(dx, dy, curvatureEnd);
+    esParam = es::getParameter(start, end, nullptr,
+                               5000); // too few iterations and this algorithm
+                                      // might not reach the endpoint
+    lengthSegment = esParam.length;
+    // std::cout << esParam.length << ", " << esParam.initCurv << ", " <<
+    // esParam.dCurv << '\n';
+#endif
+
+#if !defined(CLOTHOID_LIB) && !defined(EULER_LIB)
+    // I am too stupid to implement something myself that is capable of doing this
+    // as its a "complex" problem a few lines of code won't give a solution. thats where others shine by having gone through the troubles!
+    if (dx < 0) {
+      return false;
+    }
+    // approach adjusted from:
+    // https://github.com/SEilers/Curves/blob/master/Curves/Clothoid.cs
+    ClothoidCurve2D unitC({});
+    if (unitC.tangentFromC(std::abs(curvatureEnd)) > M_PI_2) {
+      return false; // this stupid naive approach can at best cope with quarter
+                    // circle
+    }
+    REAL distToLine = REAL_MAX;
+    REAL search_sMin = 0;
+    REAL search_sMid = 0;
+    REAL search_sMax = 4 * pLocal.length();
+    // REAL search_sMax = M_PI;
+    REAL searchLen = pLocal.length();
+    // REAL tangentTarget = std::abs(std::atan2(dy,dx));
+    REAL l_search = NAN;
+    REAL len = NAN;
+
+    REAL tolerance = (REAL)0.00001;
+    size_t iter = 0;
+    // determine ~A
+    for (iter = 0; iter < 100 && std::abs(distToLine) > tolerance; ++iter) {
+      search_sMid = (search_sMin + search_sMax) * (REAL)0.5;
+      unitC.A = search_sMid;
+      l_search = unitC.L_where_curvature_is(std::abs(curvatureEnd));
+      Point2D testP = unitC.evalClothoidPos(l_search);
+      len = testP.length();
+      if (len > searchLen) { // left -> s has to shrink
+        search_sMax = search_sMid;
+      } else { // right -> s has to grow
+        search_sMin = search_sMid;
+      }
+      distToLine = len - searchLen;
+    }
+    // // second iteration to find a fitting tangent
+    // distToLine = REAL_MAX;
+    // tolerance = (REAL)0.00001;
+    // search_sMin = unitC.A*0.8;
+    // search_sMid = unitC.A;
+    // search_sMax = unitC.A*1.2;
+    // for(iter=0;iter<100 && std::abs(distToLine) > tolerance;++iter)
+    // {
+    //     search_sMid = (search_sMin+search_sMax)*(REAL)0.5;
+    //     unitC.A = search_sMid;
+    //     l_search = unitC.L_where_curvature_is(std::abs(curvatureEnd));
+    //     REAL tangentBla = unitC.tangentFromL(l_search);
+    //     Point2D testP = unitC.evalClothoidPos(l_search);
+    //     len = testP.length();
+    //     if(tangentBla > tangentTarget) // left -> s has to shrink
+    //         search_sMax = search_sMid;
+    //     else // right -> s has to grow
+    //         search_sMin = search_sMid;
+    //     distToLine=tangentBla-tangentTarget;
+
+    //     // len = testP.length();
+    //     // if(len > searchLen) // left -> s has to shrink
+    //     //     search_sMax = search_sMid;
+    //     // else // right -> s has to grow
+    //     //     search_sMin = search_sMid;
+    //     // distToLine=len-searchLen;
+    // }
+    std::cout << distToLine << '\n';
+    if (iter >= 100) {
+      std::cout << "Inaccurate" << '\n';
+    }
+    Point2D testP2 = unitC.evalClothoidPos(l_search);
+    (void)testP2;
+    A = unitC.A;              // sqrt(lenNew*lenNew);
+    lengthSegment = l_search; // L_where_curvature_is(std::abs(curvatureEnd));
+    lengthSegment = sqrt(L_where_curvature_is(std::abs(curvatureEnd))) * 2;
+    Point2D fail = evalClothoidPos(lengthSegment);
+    (void)fail;
+    negativeCurvature = dy < (REAL)0;
+
+    // A = 1;
+    // // wrong approach
+    // const REAL lCurve = L_where_curvature_is(curvatureEnd);
+    // const Point2D pEndCurvatureStandardSpiral =
+    // evalClothoidPos(std::abs(lCurve)); const REAL scale = pLocal.length() /
+    // pEndCurvatureStandardSpiral.length();
+    // // const REAL scale = dx / pEndCurvatureStandardSpiral.x;
+    // ClothoidCurve2D::A = sqrt(std::abs(scale));
+    // ClothoidCurve2D::negativeCurvature = dy < (REAL)0;
+    // lengthSegment = A; //std::abs(L_where_curvature_is(curvatureEnd));
+    // lengthSegment = std::abs(L_where_curvature_is(curvatureEnd));
+    const Point2D pEndCurvatureApplied =
+        evalClothoidPos(std::abs(lengthSegment));
+    std::cout << dx << '\n';
+    std::cout << curvatureEnd << '\n';
+    // std::cout << lCurve << '\n';
+    // std::cout << pEndCurvatureStandardSpiral << '\n';
+    std::cout << pEndCurvatureApplied << '\n';
+    std::cout << A << '\n';
+    // std::cout << negativeCurvature << '\n';
+    std::cout << lengthSegment << '\n';
+    // stopped as this is not the solution
+#elif defined(CLOTHOID_LIB)
+    // lots of effort went into these simple looking calls of G2lib::clothoid:
+    // if(clothoid.build_forward(0,0,0,0,dx,dy))
+    // {
+    //     std::cout << clothoid.info() << '\n';
+    //     lengthSegment = clothoid.length();
+    //     // std::cout << "Other can solve it - you not max!" << '\n';
+    // }
+    if (clothoid.build_G1(0, 0, dir.radians(), dx, dy, thetaEnd.radians())) {
+      std::cout << clothoid.info() << '\n';
+      lengthSegment = clothoid.length();
+      // std::cout << "Other can solve it - you not max!" << '\n';
+    } else {
+      std::cout << "No - not with these parameters: " << thetaEnd.radians() << '\n';
+    }
+#endif
+    updateParameters();
+    return true;
+  }
+
+  Axis2D localAxis =
+      {};    // when curvatureStart != 0, equals clothoid eval at start position
+  Arc2D arc; // when curvatureStart == curvatureEnd and curvatureStart != 0
+
+  REAL curvatureStart;
+  REAL curvatureEnd;
+  REAL lengthSegment;
+  Dir2D thetaEnd;
+  // set functions
+  bool setStartTangent(const Dir2D& d)      { 
+    Point2D end = endPoint();
+    Dir2D deltaDir = dir-d;
+    thetaEnd+=deltaDir;
+    dir = d;
+    moveEnd(end);
+    return true;
+   }
+  bool setEndTangent  (const Dir2D& d)      { 
+    #if defined(CLOTHOID_LIB)
+    thetaEnd = d;
+    return moveEnd(endPoint());
+    #else
+      return false;
+    #endif
+    }
+    
+  // simple approach - lookup table for position queries / closest point
+  std::vector<std::pair<Point2D, REAL>> map;
+#if defined(EULER_LIB)
+  es::SpiralParameter esParam;
+#endif
+#if defined(CLOTHOID_LIB)
+  G2lib::ClothoidCurve clothoid;
+#endif
+};
+
+// clang-format off
+template<typename T> // n-dimensional controlPoint of a cubic parametric curve/ curve segment (Point1D,Point2D,Point3D,...)
+struct ControlPoints {
+    T p0;
+    T p1;
+    T p2;
+    T p3;
+    void set(unsigned int idx, T value) {
+        // assert(idx<=3);
+        switch(idx) {
+            case 0: p0 = value; break;
+            case 1: p1 = value; break;
+            case 2: p2 = value; break;
+            case 3: p3 = value; break;
+            default: break;
+        }
+    }
+};
+
+// Gauss-Legendre quadrature integration - weights and "Gauss" points
+const REAL glX1_5 = (REAL)1 / (REAL)3 * std::sqrt((REAL)5 + (REAL)2 * std::sqrt((REAL)10 / (REAL)7)); // ~ 0.90618
+const REAL glX2_4 = (REAL)1 / (REAL)3 * std::sqrt((REAL)5 - (REAL)2 * std::sqrt((REAL)10 / (REAL)7)); // ~ 0.53847
+const REAL abscissae[5] = { -glX1_5, -glX2_4, (REAL)0, glX2_4, glX1_5 };
+const REAL glW1_5 = ((REAL)322 - (REAL)13 * std::sqrt((REAL)70)) / (REAL)900; // ~ 0.23693
+const REAL glW2_4 = ((REAL)322 + (REAL)13 * std::sqrt((REAL)70)) / (REAL)900; // ~ 0.47863
+const REAL glW3   = (REAL)128 / (REAL)225;                                    // ~ 0.56889
+const REAL weights[5] = { glW1_5, glW2_4, glW3, glW2_4, glW1_5 };
+// clang-format on
+
+// needed in templated code to access base class members
+#define readParams()                                                           \
+  const T &a = this->a;                                                        \
+  const T &b = this->b;                                                        \
+  const T &c = this->c;                                                        \
+  const T &d = this->d
+
+// clang-format off
+template<typename T=REAL, typename PT=REAL>
+struct Polynom3 /* Polynom of degree three */ {
+    Polynom3(T a_, T b_, T c_, T d_) : a(a_), b(b_), c(c_), d(d_) {}
+    Polynom3(T f0, T df0, T f1, T df1, T length) : a(f0), b(df0) { setCD(f0,df0,f1,df1,length); }
+    Polynom3()=default;
+    T a,b,c,d; //terms: constant, linear, quadratic, cubic
+    T f(const T& t) const /* evaluate */                { return a + b * t +        c * t * t +        d * t * t * t; }
+    T df(const T& t) const /* first derivative */       { return     b     + (T)2 * c * t     + (T)3 * d * t * t; }
+    T ddf(const T& t) const /* second derivative */     { return             (T)2 * c         + (T)6 * d * t; }
+    T dddf(const T& /*t*/) const /* third derivative */ { return                              + (T)6 * d; }
+    // T ddddf(const T& t) const /* forth derivative */ { return 0; } // higher order polynomials
+
+    // another variant how to express it:
+    T eval(const T& t, unsigned int n) { return diffentiate(n).f(t); }
+    Polynom3 diffentiate(unsigned int n) {
+        switch(n)
+        {
+            case 0: return *this;
+            case 1: return Polynom3(b,2*c,3*d,0);
+            case 2: return Polynom3(2*c,6*d,0,0);
+            case 3: return Polynom3(6*d  ,0,0,0);
+            default: // fail
+             return Polynom3();
+        }
+    }
+   
+    T k(const T& t) const /* alias */ { return curvature(t); }
+    T curvature(const T& t) const {
+        const REAL s  = df(t);
+        const REAL sa = ddf(t);
+        return sa / std::pow(1 + s * s, (REAL)1.5);
+    }
+    REAL g(const REAL& x, const REAL& factor, const REAL& delta) const {
+        return h(x*factor+delta);
+    }
+    REAL h(const REAL& t) const /* other implementation calls this g() and parameter x */ {
+        return std::sqrt((REAL)1 + df(t) * df(t));
+    }
+    REAL gaussLegendreIntegration(const REAL& from, const REAL& to) const {
+        REAL factor = (to - from) * (REAL)0.5;
+        REAL deltaX = (to + from) * (REAL)0.5;
+        return factor *
+           (  weights[0] * g(abscissae[0], factor, deltaX)
+            + weights[1] * g(abscissae[1], factor, deltaX)
+            + weights[2] * g(abscissae[2], factor, deltaX)
+            + weights[3] * g(abscissae[3], factor, deltaX)
+            + weights[4] * g(abscissae[4], factor, deltaX));
+    }
+
+    REAL getT(const REAL& at) const {
+        REAL t = at;
+        // Gauss-Legendre
+        const unsigned int numIter = 5;
+        for(unsigned int i=0;i<numIter;++i)
+        {
+            const REAL f  = gaussLegendreIntegration((REAL)0,t) - at;
+            const REAL df = h(t);
+            t -= f / df;
+        }
+        return t;
+    }
+    
+    unsigned int degree() const {
+        if(std::abs(d) > REAL_M8) { return 3;
+        } else if(std::abs(c) > REAL_M8) { return 2;
+        } else if(std::abs(b) > REAL_M8) { return 1;
+        } else if(std::abs(a) > REAL_M8) { return 0;
+        } else { return -1;
+}
+    }
+
+    void fromAllControlPoints(const T& p0, const T& p1, const T& p2, const T& p3) {
+        ControlPoints<T> cp{};
+        cp.p0 = p0;
+        cp.p1 = p1;
+        cp.p2 = p2;
+        cp.p3 = p3;
+        fromControlPoints(cp);
+    }
+    ControlPoints<T> controlPoints() const {
+      // initialized at 1/3 lengths
+      ControlPoints<T> cp{};
+      cp.p0 = a;
+      cp.p1 = cp.p0 + b / (T)3;
+      cp.p3 = a + b + c + d;
+      cp.p2 = cp.p3 - (b + (T)2 * c + (T)3 * d) / (T)3;
+      return cp;
+    }
+
+    // cubic bézier
+    void fromControlPoints(const ControlPoints<T>& cp) {
+        // cubic bézier characteristic matrix
+        a =         cp.p0;
+        b = (T)-3 * cp.p0 + (T)3 * cp.p1;
+        c = (T) 3 * cp.p0 - (T)6 * cp.p1 + (T)3 * cp.p2;
+        d =        -cp.p0 + (T)3 * cp.p1 - (T)3 * cp.p2 + cp.p3;
+    }
+    // cubic bézier
+    void setControlPoint(unsigned int idx, T val) {
+        ControlPoints<REAL> cp = controlPoints();
+        cp.set(idx,val);
+        fromControlPoints(cp);
+    }
+    // set functions - polynom starts at 0,0 and ends at x,y,(with opt. tang)
+    void setEndPoint(const Point2D& p)                      { setCD(a,b,p.y,p.y/p.x,p.x); }
+    void setEndPoint(const Point2D& p, T tang /*or Dir2D*/) { setCD(a,b,p.y,tang   ,p.x); }
+    void setCD(T h0, T dh0, T h1, T dh1, T l) {
+        const REAL l2 = l*l;
+        const REAL l3 = l*l*l;
+        d = (dh1 + dh0 - 2*h1/l + 2*h0/l) / l2;
+        c = (h1 - d*l3 - dh0*l - h0)      / l2;
+    }
+
+    std::pair<Polynom3,Polynom3> split(T t) const {
+        T d   = (T)1 - t;
+        T dd  = d * d;
+        T ddd = d * d * d;
+
+        Polynom3 pre(a,b*t,c*t*t,d*t*t*t);
+        Polynom3 post(
+                                 f(t),
+            d    *diffentiate(1).f(t),
+            dd/2 *diffentiate(2).f(t),
+            ddd/6*diffentiate(3).f(t)
+            );
+        return std::make_pair(pre,post);
+    }
+    std::pair<Polynom3,Polynom3> splitBezier(T t) const { // bezierCurve split, a-d are the control points
+        T na = a + (b - a) * t;
+        T nb = b + (c - b) * t;
+        T nc = c + (d - c) * t;
+
+        T nd = na + (nb - na) * t;
+        T ne = nb + (nc - nb) * t;
+        T np = nd + (ne - nd) * t;
+
+        return std::make_pair(Polynom3(a, na, nd, np), Polynom3(np, ne, nc, d));
+    }
+
+    void scaleParameterSpace(T scale) {
+        if(std::abs(scale-(T)1)<REAL_EPS) {
+            return;
+}
+        T s  = scale;
+        T s2 = scale*scale;
+        T s3 = scale*scale*scale;
+        *this = Polynom3(a,b/s,c/s2,d/s3);
+    }
+};
+
+template<typename T=REAL /*enable if is float type */>
+struct Polynom2D : public Polynom3<T,Point2D> {
+    typedef Polynom3<T,Point2D> Base;
+    Polynom2D(T a_, T b_, T c_, T d_) : Base(a_,b_,c_,d_) {}
+    Polynom2D(T f0, T df0, T f1, T df1, T length) : Base(f0,df0,f1,df1,length) {}
+    Polynom2D(const Base& baseType) : Polynom3<T,Point2D>(baseType) {}
+    Polynom2D()=default;
+
+    Point2D position(const T& t) const       { return Point2D(f(t), -Base::df(t)); }
+    // aliases and names:
+    T value(const T& t) const /* evaluate */ { return Base::    f(t); }
+    T eval(const T& t) const                 { return Base::    f(t); }
+    T evaluate(const T& t) const             { return Base::    f(t); }
+    T at(const T& t) const                   { return Base::    f(t); }
+    
+    //ENABLE_IF_AT_LEAST_DEGREE_1
+    T slope(const T& t) const                { return Base::   df(t); }
+    T grade(const T& t) const                { return Base::   df(t); }
+    T inclination(const T& t) const          { return Base::   df(t); }
+    T tangent(const T& t) const              { return Base::   df(t); }
+    T orientation(const T& t) const          { return Base::   df(t); }
+    // //ENABLE_IF_AT_LEAST_DEGREE_1 && ENABLE_IF_LINGO_GREEK
+    T theta(const T& t) const                { return Base::   df(t); }
+    
+    // //ENABLE_IF_AT_LEAST_DEGREE_2
+    // T curvature(const T& t) const         { return Base::  ddf(t); }
+    // //ENABLE_IF_AT_LEAST_DEGREE_2 && ENABLE_IF_LINGO_GREEK
+    // T kappa(const T& t) const             { return Base::  ddf(t); }
+    // //ENABLE_IF_AT_LEAST_DEGREE_3
+    // T jerk(const T& t) const              { return Base:: dddf(t); }
+    // //ENABLE_IF_AT_LEAST_DEGREE_4
+    // T snap(const T& t) const              { return Base::ddddf(t); }
+
+    // //ENABLE_IF_ES_MINI_LINGO
+    // T prim(const T& t) const              { return Base::   df(t); }
+    // T primPrim(const T& t) const          { return Base::  ddf(t); }
+    // T primPrimPrim(const T& t) const      { return Base:: dddf(t); }
+
+    // //ENABLE_IF_GEOMETRIC_TOOLS_LINGO
+    // T der1(const T& t) const                               { return Base::   df(t); }
+    // T der2(const T& t) const                               { return Base::  ddf(t); }
+    // T der3(const T& t) const                               { return Base:: dddf(t); }
+
+    // //ENABLE_IF_MATHFS_LINGO
+    // T derivative(const T& t) const                         { return Base::   df(t); }
+    // T secondDerivative(const T& t) const                   { return Base::  ddf(t); }
+    // T thirdDerivative(const T& t) const                    { return Base:: dddf(t); }
+    
+    T slopeAngle(const T& t) const { return std::atan(Base::df(t)); }
+    
+    // oddlot:
+    T getT(T y, T xApprox=(T)0.5) const { return getX(y,1,xApprox); }
+    T getX(T y, T n, T xApprox) const {
+      readParams();
+      T at = a;
+      T bt = b * n;
+      T ct = c * n * n;
+      T dt = d * n * n * n;
+
+      T x = xApprox + (T)1;
+      T crit = (T)0.00001;
+      const unsigned int nIter = 50;
+      unsigned int iter = 0;
+      for (; iter < nIter && std::abs(x - xApprox) > crit; ++iter) {
+          x = xApprox;
+          T f = at - y + bt * x + ct * x * x + dt * x * x * x;
+          T df = bt + (T)2 * ct * x + (T)3 * dt * x * x;
+          xApprox = x - (f / df);
+      }
+      if (iter >= nIter) {
+          std::cout << "y: " << y << " no x found" << '\n';
+      }
+      return xApprox * n;
+    }
+};
+
+// from MathFS - x == parameter space, y == n-dimensional points to fit
+// can also be applied to PT=Vec2, Vec3 or n-dimensional - not considered as polynomial base type does not support it
+/// Fits a cubic polynomial to pass through the given coordinates
+template<typename T=REAL, typename PT=T>
+static Polynom3<T,PT> FitCubic(T x0, T x1, T x2, T x3, PT y0, PT y1, PT y2, PT y3) {
+    if(!(x0 < x1 && x1 < x2 && x2 < x3)) { // monotonic input required
+        return {};
+}
+    // precalcs
+    T i01 = x1 - x0;
+    T i02 = x2 - x0;
+    T i03 = x3 - x0;
+    T i12 = x2 - x1;
+    T i13 = x3 - x1;
+    T i23 = x3 - x2;
+    T x0x1 = x0 * x1;
+    T x0x2 = x0 * x2;
+    T x0x3 = x0 * x3;
+    T x1x2 = x1 * x2;
+    T x1x3 = x1 * x3;
+    T x2x3 = x2 * x3;
+    T x1x2x3 = x1 * x2x3;
+    T x0x2x3 = x0 * x2x3;
+    T x0x1x3 = x0 * x1x3;
+    T x0x1x2 = x0 * x1x2;
+    T x0plusx1 = x0 + x1;
+    T x0plusx1plusx2 = x0plusx1 + x2;
+    T x0plusx1plusx3 = x0plusx1 + x3;
+    T x2plusx3 = x2 + x3;
+    T x0plusx2plusx3 = x0 + x2plusx3;
+    T x1plusx2plusx3 = x1 + x2plusx3;
+    T x1x2plusx1x3plusx2x3 = (x1x2 + x1x3 + x2x3);
+    T x0x2plusx0x3plusx2x3 = (x0x2 + x0x3 + x2x3);
+    T x0x1plusx0x3plusx1x3 = (x0x1 + x0x3 + x1x3);
+    T x0x1plusx0x2plusx1x2 = (x0x1 + x0x2 + x1x2);
+
+    // scale factors
+    PT scl0 = -(y0 / (i01 * i02 * i03));
+    PT scl1 = +(y1 / (i01 * i12 * i13));
+    PT scl2 = -(y2 / (i02 * i12 * i23));
+    PT scl3 = +(y3 / (i03 * i13 * i23));
+
+    // polynomial form
+    PT c0 = - scl0 * x1x2x3
+            - scl1 * x0x2x3
+            - scl2 * x0x1x3
+            - scl3 * x0x1x2;
+    PT c1 =   scl0 * x1x2plusx1x3plusx2x3
+            + scl1 * x0x2plusx0x3plusx2x3
+            + scl2 * x0x1plusx0x3plusx1x3
+            + scl3 * x0x1plusx0x2plusx1x2;
+    PT c2 = - scl0 * x1plusx2plusx3
+            - scl1 * x0plusx2plusx3
+            - scl2 * x0plusx1plusx3
+            - scl3 * x0plusx1plusx2;
+    PT c3 =   scl0
+            + scl1
+            + scl2
+            + scl3;
+
+    if(std::isfinite(c0) && std::isfinite(c1) && std::isfinite(c2) && std::isfinite(c3)) { // reject unsolvable
+        return Polynom3<T>(c0, c1, c2, c3);
+    } else {
+        return {};
+}
+}
+
+/// Fits a cubic polynomial to pass through the given coordinates,
+/// assuming x0 = 0
+template<typename T=REAL, typename PT=T>
+static Polynom2D<T> FitCubicFrom0(T x1, T x2, T x3, PT y0, PT y1, PT y2, PT y3) {
+    if(!(x1 < x2 && x2 < x3)) { // monotonic input required
+        return {};
+}
+    // precalcs
+    T i12 = x2 - x1;
+    T i13 = x3 - x1;
+    T i23 = x3 - x2;
+
+    // scale factors
+    PT scl0 = -(y0 / (x1 * x2 * x3));
+    PT scl1 = +(y1 / (x1 * i12 * i13));
+    PT scl2 = -(y2 / (x2 * i12 * i23));
+    PT scl3 = +(y3 / (x3 * i13 * i23));
+
+    // polynomial form
+    PT c0 = - scl0 * x1 * x2 * x3;
+    PT c1 =   scl0 * (x1 * x2 + x1 * x3 + x2 * x3)
+            + scl1 * x2 * x3
+            + scl2 * x1 * x3
+            + scl3 * x1 * x2;
+    PT c2 = - scl0 * (x2 + x3 + x1)
+            - scl1 * (x2 + x3)
+            - scl2 * (x1 + x3)
+            - scl3 * (x1 + x2);
+    PT c3 =   scl0
+            + scl1
+            + scl2
+            + scl3;
+
+    if(std::isfinite(c0) && std::isfinite(c1) && std::isfinite(c2) && std::isfinite(c3)) { // reject unsolvable
+        return Polynom2D<T>(c0, c1, c2, c3);
+    } else {
+        return {};
+}
+}
+
+// a cubic polynomial curve - limitation compared to ParamPolynomCurve2D is no two same x values, so curves have to be split if that occurs and a new curve with a new coordinate frame has to be defined
+struct PolynomCurve2D : public BoundedCurve2D, public EM_MovableEndpoints {
+    PolynomCurve2D(const Axis2D& axis_, const Dir2D& endTangent, const Point2D& pEnd) : axis(axis_), p() {
+        Dir2D endTangentLs = endTangent-axis.dir;
+        Point2D pEndLs = pEnd.transformInv(axis);
+        p = Polynom2D<REAL>((REAL)0, (REAL)0, pEndLs.y, endTangentLs.radians() , pEndLs.x);
+        len = pEndLs.x;
+        // logControlPoints();
+    }
+    PolynomCurve2D(const Axis2D& axis_, const Point2D& p1, const Point2D& p2, const Point2D& p3) : axis(axis_), p() {
+        fitPolynom(
+            p1.transformInv(axis),
+            p2.transformInv(axis),
+            p3.transformInv(axis));
+        len=p3.transformInv(axis).x;
+        // logControlPoints();
+    }
+    void logControlPoints() const {
+        ControlPoints<REAL> cp = p.controlPoints();
+        std::cout << cp.p0 << '\n';
+        std::cout << cp.p1 << '\n';
+        std::cout << cp.p2 << '\n';
+        std::cout << cp.p3 << '\n';
+    }
+    Point2D position(REAL at) const override { 
+        REAL t = at; //getT(at);
+        Point2D pos(t,p.f(t));
+        return pos.transformBy(axis);
+    }
+    Dir2D tangent(REAL at) const override {
+        const REAL t = at; //getT(at);
+        return tangentL(t) + axis.dir;
+    }
+    Dir2D tangentL(REAL at) const override {
+        const REAL t = at; //getT(at);
+        return Dir2D(p.slopeAngle(t));
+    }
+    REAL curvatureAt(REAL at) const {
+        const REAL t = at; //getT(at);
+        return p.curvature(t);
+    }
+    
+    REAL start() const override { return 0; }
+    REAL end() const override { return len; }
+
+    REAL length() const override { return len; }
+    REAL lengthPath() const override { return p.gaussLegendreIntegration(start(),end()); }
+
+    // BoundedCurve2D interface
+    Point2D startPoint() const override { return position(start()); };
+    Point2D endPoint() const override { return position(end()); };
+    
+    REAL getT(const REAL& at) const { return p.getT(at /** (REAL)0.5*/ /* approximate something */); }
+    
+    bool moveStart(const Point2D& to) override {
+        return setStartPoint(to);
+    }
+
+    bool moveEnd(const Point2D& to) override {
+        return setEndPoint(to);
+    }
+
+    // set functions
+    bool setStartPoint  (const Point2D& pt)   { return setLocalStartPoint  (pt.transformInv(axis)); }
+    bool setEndPoint    (const Point2D& pt)   { return setLocalEndPoint    (pt.transformInv(axis)); }
+    bool setStartTangent(const Dir2D& d)      { return setLocalStartTangent(d-axis.dir); }
+    bool setEndTangent  (const Dir2D& d)      { return setLocalEndTangent  (d-axis.dir); }
+    
+    bool setLocalStartPoint(const Point2D& pt) {
+        const Point2D ptGlobal  = pt.transformBy(axis);
+        const Point2D endPLocal = endPoint().transformInv(axis);
+        const Point2D newEndPLocal = Point2D(endPLocal-pt);
+        if(newEndPLocal.x>(REAL)0)
+        {
+            p.setEndPoint(newEndPLocal,tangentL(end()).radians());
+            axis.pos = ptGlobal;
+            len = newEndPLocal.x;
+            updateLength();
+            return true;
+        }
+        return false;
+    }
+    bool setLocalEndPoint(const Point2D& pt) {
+        p.setEndPoint(pt,tangentL(end()).radians());
+        len = pt.x;
+        updateLength();
+        return true;
+    }
+    bool setLocalStartTangent(const Dir2D& d) {
+        Dir2D tang = d;
+        if(std::abs(tang.radians())>M_PI_2) {
+            tang=wrapAngle<REAL>(tang.radians()+(REAL)M_PI);
+}
+        const Point2D pEndLs = endPoint().transformInv(axis);
+        const REAL tanHeading = std::tan(tang.radians());
+        if(std::abs(tanHeading)>REAL_06) {
+            return false;
+}
+        const REAL headingEnd = tangentL(end()).radians();
+        p = Polynom2D<REAL>((REAL)0, tanHeading, pEndLs.y, headingEnd, pEndLs.x);
+        len = pEndLs.x;
+        updateLength();
+        return true;
+    }
+    bool setLocalEndTangent(const Dir2D& d) {
+        Dir2D tang = d;
+        if(std::abs(tang.radians())>M_PI_2) {
+            tang=wrapAngle<REAL>(tang.radians()+(REAL)M_PI);
+}
+        const REAL tanHeading = std::tan(tang.radians());
+        if(std::abs(tanHeading)>REAL_06) {
+            return false;
+}
+        p.setEndPoint(position(end()).transformInv(axis),tanHeading);
+        updateLength();
+        return true;
+    }
+    void fitPolynom(const Point2D& p1, const Point2D& p2, const Point2D& p3) {
+        // input in local coordinates
+        p = FitCubicFrom0<REAL>(
+                         p1.x, p2.x, p3.x,
+                (REAL)0, p1.y, p2.y, p3.y
+            );
+    }
+
+    void updateLength() { 
+        /*len=p.gaussLegendreIntegration(start(),end());*/
+        }
+
+    // REAL scaleToParameterSpace(const REAL& t) const override { return linScale(t,(REAL)0,(REAL)1); } 
+    Point2D closestPoint(const Point2D& p) const override { 
+        return position(closestPointParamSpace(p));
+        }
+    REAL closestPointParamSpace(const Point2D& p) const override { 
+        return scaleToParameterSpace(closestPointT(p));
+        }
+    REAL closestPointT(const Point2D& p) const override { 
+        // naive and inefficient implementation:
+        // should refine / narrow down around located point
+        int nSteps = 100;
+        REAL stepSize = length()/nSteps;
+        REAL smpPos = (REAL)0;
+        REAL bestDist = REAL_MAX;
+        REAL bestT = smpPos;
+        while(nSteps >= 0) {
+            Point2D pCurve = position(smpPos);
+            const REAL dist = (pCurve - p).length();
+            if(dist < bestDist)
+            {
+                bestDist = dist;
+                bestT = smpPos;
+            }
+            smpPos += stepSize;
+            --nSteps;
+        }
+        return bestT/length();
+        }
+    Axis2D& getAxis() override { return axis; }
+    void transform(const Transform2D& tf) override { axis.transform(tf); }
+    
+    Axis2D axis; // move to a common struct/class
+    Polynom2D<REAL> p;
+    REAL len = 0;
+};
+
+// a parametric polynomial 2d curve (CubicBezier2D) - defined from axis origin
+struct ParamPolynomCurve2D : public BoundedCurve2D, public EM_MovableEndpoints {
+    // init so something valid from just an axis
+    ParamPolynomCurve2D(const Axis2D& axis_) : axis(axis_), pu(), pv(), atToT() {
+        init(axis.pos+Vector2D(axis.dir),axis.pos+Vector2D(axis.dir*2),axis.pos+Vector2D(axis.dir*3));
+    }
+    // init properly
+    ParamPolynomCurve2D(const Axis2D& axis_, const Point2D& p1, const Point2D& p2, const Point2D& p3) : axis(axis_), pu(), pv(), atToT() {
+        init(p1,p2,p3);
+    }
+    void init(const Point2D& p1, const Point2D& p2, const Point2D& p3) {
+        // transform points into local coordinate system
+        Point2D p1L = p1.transformInv(axis);
+        Point2D p2L = p2.transformInv(axis);
+        Point2D p3L = p3.transformInv(axis);
+        // set the axis-wise polynomials
+        fromAllControlPoints(Point2D(),p1L,p2L,p3L);
+
+        pts.p0 = axis.pos;
+        pts.p1 = p1;
+        pts.p2 = p2;
+        pts.p3 = p3;
+
+        updateLength();
+        // denormalize(); // incomplete
+        calculateParameterMapping();
+    }
+    Point2D position(REAL at) const override {
+        const REAL t = getT(at);
+        Point2D posLocal(pu.f(t),pv.f(t));
+        return posLocal.transformBy(axis);
+    }
+    Dir2D tangent(REAL at) const override {
+        const REAL t = getT(at);
+        return Dir2D(std::atan2(pv.df(t),pu.df(t))) + axis.dir;
+    }
+    REAL curvatureAt(REAL at) const {
+        const REAL t   = getT(at);
+        const REAL du  = pu.df (t);
+        const REAL ddu = pu.ddf(t);
+        const REAL dv  = pv.df (t);
+        const REAL ddv = pv.ddf(t);
+        const REAL denom = std::pow(du*du+dv*dv,(REAL)1.5);
+        if(denom < REAL_EPS) { return (REAL)0; // no derivative == no curvature == straight
+}
+        return (du*ddv-dv*ddu) / denom; // curvature - local expressions
+    }
+
+    void updateLength() {
+        if(normalized)
+        {
+            len = 0;
+            const REAL pStepLen = (REAL)1 / (REAL)nSteps;
+            REAL p = 0;
+            Point2D prevP = position(p);
+            for(unsigned int i=0;i<nSteps;++i)
+            {
+                p+=pStepLen;
+                const Point2D pt = position(p);
+                len += (pt-prevP).length();
+                prevP = pt;
+            }
+        }
+        
+        calculateParameterMapping();
+     }
+
+    REAL start() const override { return (REAL)0; }
+    REAL end() const override { return normalized ? (REAL)1 : len; }
+
+    REAL length() const override { return end(); }
+    REAL lengthPath() const override { return len; } // arcLength
+
+    Point2D startPoint() const override { return position(start()); }
+    Point2D endPoint() const override { return position(end()); }
+
+    Point2D closestPoint(const Point2D& p) const override { return position(closestPointParamSpace(p)); }
+    REAL closestPointParamSpace(const Point2D& p) const override { 
+        return closestPointT(p)*length();
+     }
+    REAL closestPointT(const Point2D& p) const override { 
+        // not optimal!
+        const REAL stepSize = length() / (REAL)(nSteps);
+        REAL smpPos = (REAL)0;
+        REAL bestDist = REAL_MAX;
+        REAL bestT = smpPos;
+        
+        int nIter = nSteps;
+        while(nIter >= 0) {
+            const REAL dist = (position(smpPos) - p).length();
+            if(dist < bestDist)
+            {
+                bestDist = dist;
+                bestT = smpPos;
+            }
+            smpPos += stepSize;
+            --nIter;
+        }
+        return clamp(bestT/length(),start(),end());
+        }    
+    REAL getT(const REAL& at) const {
+        // differentiate between parameter space t in [0-1] range and arcLen inputs
+        // return parameterToT(at); // handles both
+        if(normalized)
+        {
+            return saturate(at); // pass through non-linear t
+            // alternative - does not work
+            // REAL t = (REAL)0.5;
+            // const unsigned int numIter = 5;
+            // for(unsigned int i=0;i<numIter;++i)
+            // {
+            //     const REAL f  = gaussLegendreIntegration((REAL)0,t) - at;
+            //     const REAL df = h(at);
+            //     t -= f / df;
+            // }
+            // return t;
+        }
+        else {
+            return parameterToT(at);
+}
+    }
+    
+    REAL gaussLegendreIntegration(const REAL& from, const REAL& to) const {
+        REAL factor = (to-from) * (REAL)0.5; // (b-a)/2
+        REAL deltaX = (to+from) * (REAL)0.5; // (a+b)/2
+        return factor *
+           (  points[0] * g(weights[0],factor,deltaX)
+            + points[1] * g(weights[1],factor,deltaX)
+            + points[2] * g(weights[2],factor,deltaX)
+            + points[3] * g(weights[3],factor,deltaX)
+            + points[4] * g(weights[4],factor,deltaX));
+    }
+    // Gauss-legendre support - factor and offset for GLI [-1,1 ] ( function h() ) - based on curve length integral sqrt(1+f')
+    REAL g(const REAL& x, const REAL& f, const REAL& d) const {
+        return h(x*f+d);
+    }
+    // Gauss-legendre support
+    REAL h(const REAL& at) const {
+        return std::sqrt(pu.df(at) * pu.df(at) + pv.df(at) * pv.df(at));
+    }
+
+    bool moveStart(const Point2D& to) override {
+        setStartPoint(to);
+        // move start and end tangents equally distributed - overwrites any adjustments made
+        REAL l=lengthPath()/(REAL)3;
+        setStartTangent(pts.p0 + axis.dir * l);
+        setEndTangent  (pts.p3 - axis.dir * l);
+
+        // move start and end tangents in non-intuitive / state dependent behaviour
+        // setStartTangent(pts.p0 + Dir2D(pts.p1-pts.p0) * l);
+        // setEndTangent  (pts.p3 - Dir2D(pts.p3-pts.p2) * l);
+        return true;
+    }
+
+    bool moveEnd(const Point2D& to) override {
+        setEndPoint(to);
+        // move start and end tangents equally distributed - overwrites any adjustments made
+        REAL l=lengthPath()/(REAL)3;
+        setStartTangent(pts.p0 + axis.dir * l);
+        setEndTangent  (pts.p3 - axis.dir * l);
+
+        // move start and end tangents in non-intuitive / state dependent behaviour
+        // setStartTangent(pts.p0 + Dir2D(pts.p1-pts.p0) * l);
+        // setEndTangent  (pts.p3 - Dir2D(pts.p3-pts.p2) * l);
+        return true;
+    }
+
+    // set polynomial functions
+    void fromAllControlPoints(const Point2D& p0, const Point2D& p1,const Point2D& p2,const Point2D& p3) {
+        // set the axis-wise polynomials
+        pu.fromAllControlPoints(p0.x,p1.x,p2.x,p3.x);
+        pv.fromAllControlPoints(p0.y,p1.y,p2.y,p3.y);
+        updateLength();
+    }
+    void setStartPoint  (const Point2D& p) { *this = ParamPolynomCurve2D(Axis2D(p,axis.dir),pts.p1,pts.p2,pts.p3); }
+    void setEndPoint    (const Point2D& p) { *this = ParamPolynomCurve2D(axis,pts.p1,pts.p2,p); }
+    void setStartTangent(const Point2D& p) { *this = ParamPolynomCurve2D(Axis2D(axis.pos,p-axis.pos),p,pts.p2,pts.p3); }
+    void setEndTangent  (const Point2D& p) { *this = ParamPolynomCurve2D(axis,pts.p1,p,pts.p3); }
+    void moveTangentsTogether(const Point2D& p) { *this = ParamPolynomCurve2D(axis,p,p,pts.p3); }
+    // be careful to also update pts - does not work reliably, thats why constructor is called in functions above
+    // these functions assume already a valid polynom is initialized
+    // void setControlPoints(unsigned int idx, const XY& c) {
+    //     pu.setControlPoint(idx,c.x);
+    //     pv.setControlPoint(idx,c.y);
+    //     updateLength();
+    // }
+    // void setLocalStartPoint  (const Point2D& pt) { setControlPoints(0,pt); }
+    // void setLocalStartTangent(const Dir2D& d)    { setControlPoints(1,d ); }
+    // void setLocalEndTangent  (const Dir2D& d)    { setControlPoints(2,d ); }
+    // void setLocalEndPoint    (const Point2D& pt) { setControlPoints(3,pt); }
+
+    Axis2D& getAxis() override { return axis; }
+    void transform(const Transform2D& tf) override { axis.transform(tf); }
+
+    // is this a one way street? how to obtain length afterwards?
+    void denormalize() {
+        if(!normalized) {
+            return;
+}
+        updateLength();
+        pu.scaleParameterSpace(lengthPath());
+        pv.scaleParameterSpace(lengthPath());
+        normalized=false;
+    }
+
+    Axis2D axis;
+    Polynom2D<REAL> pu;
+    Polynom2D<REAL> pv;
+    bool normalized=true;
+    REAL len = 0; // arcLen
+    ControlPoints<Point2D> pts; // in global/ref frame/parent frame coordinates
+
+    static const unsigned int nSteps=100;
+    REAL atToT[nSteps+1][2]; // map query l/s/t/at to polynom t to have more equidistant t steps
+
+    void calculateParameterMapping() {
+        // calculate length and map to more equidistant segments
+        // in parameter space (0..1 or 0..len depending on normalized)
+        REAL len = 0;
+        REAL pStepLen = length() / (REAL)nSteps;
+        REAL p = 0;
+        atToT[0][0] = 0;
+        for(unsigned int i=1;i<nSteps+1;++i)
+        {
+            p+=pStepLen;
+            const REAL pm = p - (REAL)0.5*pStepLen;
+            const REAL integrator = h(pm);
+            len += pStepLen*integrator;
+            atToT[i][0]=len;
+        }
+        // map / scale - thats for different data sources that calculated and approximated differently
+        const REAL scaleF   = length() / len;
+        const REAL stepSize = pStepLen;
+        for(unsigned int i=0;i<nSteps+1;++i)
+        {
+            atToT[i][0] *= scaleF;
+            atToT[i][1] = i * stepSize;
+            // std::cout << atToT[i][0] << ": " << atToT[i][1] << '\n';
+        }
+        // std::cout << "------------ " << scaleF << '\n';
+    }
+    REAL parameterToT(const REAL& at) const override {
+        for(unsigned int i=0;i<nSteps;++i)
+        {
+            if(atToT[i+1][0] > at)
+            {
+                const REAL w = toScale(at,atToT[i][0],atToT[i+1][0]);
+                return lerp(atToT[i][1],atToT[i+1][1],w);
+            }
+        }
+        return atToT[nSteps][0];
+        // if implemented as std::vectors:
+        // auto post = atToT.upper_bound(at);
+        // if(post == atToT.end()) return atToT.back().second;
+        // if(post == atToT.begin()) return atToT.front().second;
+        // auto pre = post--;
+        // return lerp(pre.second,post.second,toScale(at,pre.second,post.second));
+    }
+};
+// clang-format on
+
+inline std::ostream &operator<<(std::ostream &os, const Geo2D & /*o*/) {
+  os << "Geo2D(" << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const Curve2D &o) {
+  os << "Curve2D(" << PRINT_OBJ(o, Geo2D) << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const BoundedCurve2D &o) {
+  os << "BoundedCurve2D(" << PRINT_SEP(o, Curve2D) << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const TrimmedCurve2D &o) {
+  os << "TrimmedCurve2D(" << "u: " << o.u << " v: " << o.v
+     << PRINT_SEP(o, BoundedCurve2D) << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const CurveLine2D &o) {
+  os << "CurveLine2D(" << PRINT_SEP(o, Curve2D) << PRINT_SEP(o, Line2D) << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const LineSegment2D &o) {
+  os << "LineSegment2D(" << PRINT_SEP(o, CurveLine2D)
+     << PRINT_SEP(o, TrimmedCurve2D) << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const Conic2D &o) {
+  os << "Conic2D(" << PRINT_SEP(o, Curve2D) << " " << o.axis << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const Circle2D &o) {
+  os << "Circle2D(" << "radius: " << o.radius
+     << " sense: " << (o.radius >= (REAL)0) SEP << PRINT_SEP(o, Conic2D) << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const Arc2D &o) {
+  os << "Arc2D(" << PRINT_SEP(o, Circle2D) << PRINT_SEP(o, TrimmedCurve2D)
+     << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const ClothoidCurve2D &o) {
+  os << "ClothoidCurve2D(" << "Clothoid parameter (A):" << o.A
+     << " (neg: " << o.negativeCurvature << ")" << PRINT_SEP(o, CurveLine2D)
+     << PRINT_SEP(o, BoundedCurve2D) << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os,
+                                const ClothoidCurveSegment2D &o) {
+  os << "ClothoidCurveSegment2D(" << '\n';
+  os << INDENT PRINT_OBJ(o, Axis2D) << '\n';
+  os << INDENT "Local:   " << o.localAxis << '\n';
+  os << INDENT "Solver:  " << o.method << '\n';
+  os << INDENT "A:       " << o.A << '\n';
+  os << INDENT "CurvBeg: " << o.curvatureStart << '\n';
+  os << INDENT "CurvEnd: " << o.curvatureEnd << '\n';
+  os << INDENT "CurvDot: " << o.cDot() << '\n';
+  os << INDENT "Length:  " << o.length() << '\n';
+  os << INDENT "LengthP: " << o.lengthPath() << '\n';
+  os << INDENT "u:       " << o.u << '\n';
+  os << INDENT "v:       " << o.v << '\n';
+  os << INDENT PRINT_OBJ(o, ClothoidCurve2D) << '\n';
+  os << INDENT PRINT_OBJ(o, TrimmedCurve2D) << '\n';
+  os << ")";
+  return os;
+}
+
+inline std::ostream &operator<<(std::ostream &os, const Polynom2D<REAL> &o) {
+  os << "Polynom2D(" << "a: " << o.a << " b: " << o.b << " c: " << o.c
+     << " d: " << o.d << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os, const PolynomCurve2D &o) {
+  os << "PolynomCurve2D(" << o.axis << '\n';
+  os << INDENT "Polynom: " << o.p << '\n';
+  os << INDENT "Length:  " << o.length() << '\n';
+  os << INDENT "LengthP: " << o.lengthPath() << '\n';
+  os << ")";
+  return os;
+}
+inline std::ostream &operator<<(std::ostream &os,
+                                const ParamPolynomCurve2D &o) {
+  os << "ParamPolynomCurve2D(" << o.axis << '\n';
+  os << INDENT "PolynomU: " << o.pu << '\n';
+  os << INDENT "PolynomV: " << o.pv << '\n';
+  os << INDENT "Length:   " << o.length() << '\n';
+  os << INDENT "LengthP:  " << o.lengthPath() << '\n';
+  os << ")";
+  return os;
+}
+
+// implementations - likely move to different file - moved out of class
+// definition because of template-initialization complains for incomplete type
+// otherwise
+inline Vector2D::Vector2D(const Dir2D &d) : XY(d.x, d.y) {}
+inline Vector2D Point2D::operator+(const Point2D &p) const {
+  return Vector2D(x + p.x, y + p.y);
+}
+inline Vector2D Point2D::operator-(const Point2D &p) const {
+  return Vector2D(x - p.x, y - p.y);
+}
+inline Vector2D Point2D::operator+(const Dir2D &p) const {
+  return Vector2D(x + p.x, y + p.y);
+}
+inline Vector2D Point2D::operator-(const Dir2D &p) const {
+  return Vector2D(x - p.x, y - p.y);
+}
+inline Point2D Point2D::operator+(const Vector2D &p) const {
+  return Point2D(x + p.x, y + p.y);
+}
+inline Point2D Point2D::operator-(const Vector2D &p) const {
+  return Point2D(x - p.x, y - p.y);
+}
+inline Point2D &Point2D::operator+=(const Point2D &p) {
+  *this = Point2D(*this + p);
+  return *this;
+}
+inline Point2D &Point2D::operator-=(const Point2D &p) {
+  *this = Point2D(*this - p);
+  return *this;
+}
+
+inline Vector2D Vector2D::transformBy(const Dir2D &p) {
+  const REAL angle = p.radians();
+  return Vector2D(x * std::cos(angle) - y * std::sin(angle),
+                  x * std::sin(angle) + y * std::cos(angle));
+}
+inline Axis2D::Axis2D(const Axis22D &axis) : pos(axis.pos), dir(axis.dir) {}
+
+inline XY XY::operator*(const Matrix2D &m) const {
+  XY res;
+  res.x = x * m.m[0][0] + y * m.m[0][1];
+  res.y = x * m.m[1][0] + y * m.m[1][1];
+  return res;
+}
+
+inline void Axis22D::transform(const Transform2D &tf) {
+  Transform2D asTf(*this);
+  asTf = asTf * tf;
+  *this = Axis22D(asTf.asAxis(), sense);
+}
+
+inline void Axis2D::transform(const Transform2D &tf) {
+  Transform2D asTf(*this);
+  asTf = asTf * tf;
+  *this = asTf.asAxis();
+}
+
+inline Axis2D Axis2D::transformInv(const Transform2D &tf) const {
+  Transform2D asTf(*this);
+  Matrix3D m = asTf.asMatrix();
+  m = m.inverse() * tf.asMatrix();
+  return m.asAxis();
+}
+
+inline Point2D Point2D::transformInv(const Axis2D &refFrame) const {
+  return refFrame.transformInv(Transform2D(*this)).pos;
+}
+
+inline Axis2D Axis2D::transformBy(const Axis2D &refFrame) const {
+  return Axis2D(refFrame.pos + Vector2D(pos).transformBy(refFrame.dir),
+                refFrame.dir + dir);
+}
+
+inline Point2D Point2D::transformBy(const Axis2D &refFrame) const {
+  return Axis2D(*this, Dir2D()).transformBy(refFrame).pos;
+}
+
+inline Axis2D Axis2D::operator-(const Axis2D &refFrame) const {
+  return Axis2D(Point2D(pos - refFrame.pos), Dir2D(dir - refFrame.dir));
+}
+
+inline std::vector<Point2D> eval(Curve2D &l) {
+  const bool infiniteGeom = l.start() == REAL_MIN && l.end() == REAL_MAX;
+  std::vector<Point2D> evalGeo;
+  if (infiniteGeom) {
+    if (l.sampleEndPointsOnly()) // line
+    {
+      const REAL drawLenInf =
+          10000; // numeric limits may result in not being drawn
+      evalGeo.reserve(2);
+      evalGeo.push_back(l.position(-drawLenInf));
+      evalGeo.push_back(l.position(drawLenInf));
+    } else // clothoid
+    {
+      REAL scale = (REAL)1;
+      const auto *cc = dynamic_cast<const ClothoidCurve2D *>(&l);
+      if (cc) {
+        // ----------
+        // scale-up the standard spiral for draw
+        // ----------
+        if (cc->A == (REAL)1) {
+          scale = (REAL)400;
+        }
+      }
+      const REAL drawLen =
+          (REAL)2; //(REAL)(2*M_PI); // length 1 per direction away from zero
+      const REAL stepSize = (REAL)0.01;
+      const auto nSteps = (size_t)((drawLen * 2) / stepSize);
+      evalGeo.reserve(nSteps * 2);
+      for (REAL step = -drawLen; step < drawLen; step += stepSize) {
+        evalGeo.emplace_back(l.getAxis().pos +
+                             (l.position(step) - l.getAxis().pos) * scale);
+      }
+    }
+  } else {
+    const REAL len = l.length();
+    const REAL sampleDist = (REAL)0.05;
+    const size_t steps =
+        clamp((size_t)(len / sampleDist), size_t(0), size_t(100));
+    const REAL sampleStep = len / (REAL)steps;
+    evalGeo.reserve(steps + 1);
+    for (size_t i = 0; i < steps; ++i) {
+      evalGeo.push_back(l.position(l.start() + (REAL)i * sampleStep));
+    }
+    evalGeo.push_back(l.position(len));
+  }
+  return evalGeo;
+}
+
+} // namespace TheCrazy

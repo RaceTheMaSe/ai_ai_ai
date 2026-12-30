@@ -106,6 +106,7 @@ PenaltyReturnTypeOnItsOwnLine: 1000
 PointerAlignment: Left
 QualifierAlignment: Left
 ReflowComments:  false
+SeparateDefinitionBlocks: Always
 SortIncludes:    true
 SortUsingDeclarations: false
 SpaceAfterCStyleCast: false
